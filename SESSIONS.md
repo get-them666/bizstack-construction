@@ -4,6 +4,48 @@
 
 ---
 
+## 2026-11-28 — Session 36: Broom Service Port of the Email-Isolation Fixes
+
+Ported Session 35 to `~/bizstack-hosts` (Broom Service) at the owner's request.
+No live message was sent and no production data or deploy dir was touched.
+
+### What changed in Broom
+
+- `auto_reply.fire_lead_draft` now returns one `attempts` entry per channel
+  (`channel`, `ok`, `transport`, `why`) and accepts `skip_channels`.
+  `fire_all_drafts` and the `email_bot` worker `auto_flush_drafts` track
+  consecutive **transport** failures per channel; three open a breaker for that
+  channel only, and policy holds (`transport=False`) never count.
+- `lead_research.research_leads` already excluded leads with a real email from
+  the paid lookup; the docstring and a regression test now pin that. A
+  401/402/403/429 from a skip-trace provider sets `quota_blocked`, skips the
+  paid provider for the rest of the pass (`quota_skipped`), and keeps the free
+  Google geocode/Places half. `tracerfy_integration.py` stops on the same codes.
+- Latent Broom defects fixed in the same path: the company-scoped
+  `fire_all_drafts` branch unpacked bare ids; the SMS leg ignored `send_sms`'s
+  False return and booked a refused text as a touch; suppression was checked
+  with `text` although `suppression.py` speaks `sms`; and `auto_flush_drafts`
+  returned early on the email cap, which also silenced text drafts.
+
+### Verification
+
+- Broom `test_email_isolation.py` (new, 11) and `test_lead_research.py`
+  (manual, 34) pass.
+- Broom `pytest -q`: **352 passed, 4 failed**. The four are the pre-existing
+  `test_vapi_materials.py` mismatch (`_vapi_catalog_search_plan`,
+  `_vapi_assistant_text(tool_choice=...)`) present on clean HEAD before this
+  session; no new failures.
+- `py_compile` clean; pyflakes has no undefined name/syntax error; no
+  construction number in Broom `templates/`.
+- Broom commits `25dbe53` (code/tests), `191944a` and `66a7633` (SESSIONS.md +
+  AGENTS.md §8), pushed to `origin/main`.
+- **Not deployed.** Broom sends email on every poll; deploying would send live
+  messages. Construction production remains at `6c333aa`; the Broom deploy dir
+  is untouched and was already behind (`auto_reply.py` `0fc978a`,
+  `lead_research.py` `0d6d3aa`).
+
+---
+
 ## 2026-11-28 — Session 35: Channel-Isolated Fire-All + Free Email Lane
 
 Owner asked for two architectural fixes so a dead SMS transport and an empty
