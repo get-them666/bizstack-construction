@@ -202,4 +202,10 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
 
 - Batch and CLI entry points (`fire_all_drafts`, research loops) must accept **both** `dict_row` rows and plain tuple rows. Normalize with a helper; never call `.get()` or index `["id"]` on an unnormalized row.
 
+### Operating invariants
+
+- **Never couple email delivery to SMS transport health or paid skip-trace credit balances.** A dead SMS campaign or a zero Tracerfy balance must not stop email drafts or the free email lane.
+- A disabled automation flag (`BOT_AUTO_SEND_EMAIL`, `LEAD_SOURCE_AUTO_EMAIL`, `LEAD_AUTO_SEND`) must log a clear `[startup-warning]` at boot so silent-off automation is visible in the container log.
+- The Broom deploy dir `/opt/bizstack/hosts` is an **rsync target, not a git checkout**. Sync from `~/bizstack-hosts`, then rebuild `bizstack-hosts-1`; never `git pull` there.
+
 

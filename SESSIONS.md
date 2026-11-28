@@ -4,6 +4,90 @@
 
 ---
 
+## 2026-11-28 — Session 40: Day Summary, Hardening & Production Verification
+
+Consolidated record of today's email-outreach work. This documentation pass
+sent no live message and changed no production data; all production facts
+below were verified read-only.
+
+### Root causes resolved
+
+1. **Global fire-all counter** — `fire_all_drafts` aborted the whole sweep
+   after three SignalWire 10DLC SMS failures, so queued email drafts were never
+   attempted. Fixed with per-channel breakers (`consecutive["text"]` vs
+   `consecutive["email"]`) and `transport=False` policy holds in
+   `auto_reply.py`; covered by `test_fire_all_channel_isolation.py`.
+2. **Daily enrichment skipped existing-email leads** — the old
+   `select_batch` only returned address-only leads with no phone/email, so a
+   lead that already had an email was never processed and a zero Tracerfy
+   balance looked like a dead email pipeline. `lead_enrich_loop.select_email_ready`
+   now runs the free email lane first and a 401/402/403/429 short-circuits
+   further paid lookups for that pass.
+3. **Broom automation flags** — `/opt/bizstack/hosts.env` now has
+   `BOT_AUTO_SEND_EMAIL=true` and `LEAD_SOURCE_AUTO_EMAIL=1` (verified on
+   production). Note: `LEAD_AUTO_SEND=0` is still set, so `_review_mode()` is
+   on and Broom stages drafts instead of auto-sending; that is an owner
+   decision, not a code fault. Startup warnings now make all three flags
+   visible in the container log.
+4. **Test fixtures** — `Bruce Oleary` / `Hi Bruce` anonymised to
+   `Test Customer` / `Hi Test` in `test_fire_all_channel_isolation.py` and
+   `test_lead_enrich_loop.py` (`c0c94b0`).
+
+### Permanent guardrails added today
+
+- **No-reply addresses** are absolute blocks in Broom's `is_no_reply`,
+  `blocked_reason`, `contact_policy_allows`, `ensure_lead_reply`, and
+  `auto_reply_to_lead`; `*@pro.thumbtack.com` is blocked as a domain, not just
+  `do-not-reply@`. Inbound `email_bot._should_skip` drops them before the AI
+  reply path.
+- **Startup warnings** — `email_bot.startup_warnings()` prints
+  `[startup-warning]` when `BOT_AUTO_SEND_EMAIL` is false,
+  `LEAD_SOURCE_AUTO_EMAIL=0`, or `LEAD_AUTO_SEND` is not on (review mode).
+- **Tuple-row resilience** — `fire_all_drafts` (`_row_id`) and
+  `lead_research.research_leads` (`_as_row` plus a tuple-aware `fetchone`)
+  accept both `dict_row` and standard psycopg tuple cursors.
+
+### Live production execution verified (2026-11-28)
+
+- Both containers are up and their file hashes match their deploy trees:
+  - `bizstack-construction-1`: `auto_reply.py`
+    `63d9738b6d8a42cac8bef8ace3ba8313`, `lead_enrich_loop.py`
+    `d9ca711e9551a21b4209043b716f6616` (deploy at `c0c94b0`).
+  - `bizstack-hosts-1`: `auto_reply.py`
+    `7d3c4aa2bf14b1517a57db2ca4645d40`, `lead_research.py`
+    `63f54b71cddfa8b6689c2d9407c10c06` (previous rsync build; the
+    `1fa8b81` no-reply fix and today's hardening commit are not yet deployed).
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+- **BuildStack Construction sent 65 live homeowner outreach emails**, verified
+  in `comms_logs`: 35 at 22:34, 15 at 22:35 and 15 at 22:44 UTC — all distinct
+  `permit_finder` recipients. **0 untouched email-ready leads remain.** (The
+  earlier "42 (25 + 17)" figure was a partial count; the database shows 65.)
+- **Broom Service** sweep is active; **49 unique `sam-gov` addresses** are
+  skipped by policy (89 rows including duplicates).
+
+### Remaining owner-side items
+
+1. Reactivate Meta ad account `2951098035230260` to restore inbound website
+   leads.
+2. Reply to the SignalWire 10DLC ticket with the corrected Broom number in the
+   samples to restore SMS.
+3. Top up Tracerfy credits when ready to resume paid phone/email enrichment on
+   new permit leads.
+4. Decide whether to set Broom `LEAD_AUTO_SEND=1` (unattended sends) or keep
+   review mode.
+
+### Verification
+
+- Construction `scripts/quality_gate.sh`: **1395 passed, 40 skipped, 0
+  failed**; pyflakes 0 blocking; brand check clean.
+- Broom `pytest -q`: **362 passed, 4 failed** — the same pre-existing
+  `test_vapi_materials.py` failures, unchanged.
+- Broom commits: `1fa8b81` (no-reply + tuple rows), `124db8a` (all
+  `pro.thumbtack.com` senders + startup warnings); docs follow.
+- No live message was sent by this documentation pass.
+
+---
+
 ## 2026-11-28 — Session 39: Tuple-Row Resilience + Broom No-Reply Guards
 
 Two follow-up fixes requested today. No live message was sent and nothing was
