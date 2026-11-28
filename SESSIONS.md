@@ -65,8 +65,10 @@ No code, template, env, or database row was changed and no message was sent.
    campaign samples in the same ticket (Session 33 finding from Session 32).
 3. **Reactivate Meta ad account `2951098035230260`** to restore inbound website
    leads.
-4. Until then, the 5 staged **email** drafts can be fired individually from the
-   lead page instead of "Fire all drafts".
+4. Until then, **2 of the 5 staged email drafts are inside policy** — leads
+   #1911 (1 prior touch, last 2026-10-25) and #2112 (0 touches) — and can be
+   fired individually from the lead page. #1746, #1749 and #2145 are already at
+   3/3/4 touches with no reply and will be held by the contact policy, not sent.
 
 ### Verification
 
