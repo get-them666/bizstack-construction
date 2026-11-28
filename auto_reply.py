@@ -1119,13 +1119,35 @@ def ensure_lead_reply(db, company_key, *, name="", phone="", email="", service="
     return {"sent": sent, "staged": staged, "msg": msg}
 
 
-def fire_lead_draft(db, company_key, lead_id, *, force=False):
+def fire_lead_draft(db, company_key, lead_id, *, force=False, skip_channels=None):
     """Send a staged draft reply for a lead (the owner 'Send this reply' action).
 
     Reads the draft stored on the lead, sends via the best channel, logs it, marks
-    the lead contacted, and clears the draft. Manual fire still honors the daily
-    caps and address scrub, but returns per-channel reasons when blocked."""
-    result = {"sent": False, "why": ""}
+    the lead contacted, and clears the draft. With ``force=False`` it also honors
+    the daily caps and the cadence policy. ``force=True`` is the owner's manual
+    override: only suppression and the transport gates still apply.
+
+    ``skip_channels`` is used by a batch sweep to drop only the channels whose
+    transport has already failed repeatedly. A text draft that also has a real
+    email still falls through to the healthy email leg.
+
+    ``result["attempts"]`` records every channel the function actually tried:
+    ``{"channel", "ok", "transport", "why"}``. ``transport`` is true only for a
+    transport/config fault that will repeat for the next draft; policy holds
+    (suppression, cadence, daily cap) are false so a batch circuit-breaker never
+    counts them.
+    """
+    result = {"sent": False, "why": "", "attempts": []}
+    skip = {str(c).strip().lower() for c in (skip_channels or ())}
+
+    def _note(channel, ok, transport=False, why=""):
+        result["attempts"].append({
+            "channel": channel,
+            "ok": bool(ok),
+            "transport": bool(transport),
+            "why": str(why or "")[:200],
+        })
+
     if not lead_id:
         result["why"] = "no lead id"
         return result
@@ -1144,6 +1166,12 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
         body = draft.split("\n", 1)[1] if "\n" in draft else draft
         candidate_channel = "text" if draft.startswith("[BOT DRAFT REPLY – text") else "email"
         candidate_channels = ["text", "email"] if candidate_channel == "text" else ["email", "text"]
+        candidate_channels = [c for c in candidate_channels if c not in skip]
+        if not candidate_channels:
+            result["why"] = "every draft channel is circuit-broken for this sweep"
+            print(f"[auto-reply {company_key}] lead #{lead_id} skipped — "
+                  f"no healthy channel left", flush=True)
+            return result
         # A lead who has replied is out of the automated cadence; the owner
         # restarts it manually.
         if not force and _lead_replied(db, lead_id):
@@ -1167,6 +1195,7 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
             allowed, why = _suppression_gate(db, channel, recipient, lead_id)
             if not allowed:
                 result["why"] = why
+                _note(channel, False, why=why)
                 note_withheld(db, lead_id, f"{channel} {why}")
                 print(f"[auto-reply {company_key}] lead #{lead_id} {channel} "
                       f"suppressed — {why}", flush=True)
@@ -1175,6 +1204,7 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
                 ok, why = contact_policy_allows(db, recipient, channel, lead_id)
                 if not ok:
                     result["why"] = why
+                    _note(channel, False, why=why)
                     note_withheld(db, lead_id, f"{channel} {why}")
                     print(f"[auto-reply {company_key}] lead #{lead_id} {channel} withheld — {why}", flush=True)
                     continue
@@ -1182,6 +1212,7 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
                 ok, why = _channel_allowed(db, "text" if channel == "text" else "email")
                 if not ok:
                     result["why"] = why
+                    _note(channel, False, why=why)
                     print(f"[auto-reply {company_key}] manual fire blocked \u2014 {why}", flush=True)
                     continue
             else:
@@ -1196,6 +1227,7 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
                     cfg = documents_service.smtp_config_from_env()
                     if not documents_service.smtp_configured(cfg):
                         result["why"] = "email not configured"
+                        _note(channel, False, transport=True, why=result["why"])
                         continue
                     subject = (draft.split("\n", 1)[0] or "Thanks for reaching out")
                     # Every unattended email must carry a way out. Drafts are
@@ -1209,10 +1241,12 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
                     if not delivered:
                         print(f"[auto-reply {company_key}] fire email to {recipient} not delivered (provider returned False)", flush=True)
                         result["why"] = "transport refused"
+                        _note(channel, False, transport=True, why=result["why"])
                         continue
                 except Exception as exc:
                     print(f"[auto-reply {company_key}] fire email failed: {exc}", flush=True)
                     result["why"] = str(exc)[:200]
+                    _note(channel, False, transport=True, why=result["why"])
                     continue
             else:
                 to = recipient
@@ -1221,6 +1255,7 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
                     sw = signalwire_service.SignalWireService()
                     if not sw.is_configured():
                         result["why"] = "text not configured"
+                        _note(channel, False, transport=True, why=result["why"])
                         continue
                     # send_sms swallows the provider error and returns False.
                     # Ignoring that logged "sent text to ..." and marked the lead
@@ -1230,16 +1265,19 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False):
                     if not sw.send_sms(to, body):
                         print(f"[auto-reply {company_key}] fire sms to {to} not delivered (provider returned False)", flush=True)
                         result["why"] = "text transport refused (see SignalWire error above)"
+                        _note(channel, False, transport=True, why="text transport refused")
                         continue
                 except Exception as exc:
                     print(f"[auto-reply {company_key}] fire sms failed: {exc}", flush=True)
                     result["why"] = str(exc)[:200]
+                    _note(channel, False, transport=True, why=result["why"])
                     continue
             sent = _fire_sent_effect(db, lead_id, company_key, channel, recipient, body)
             if sent:
                 # Delivered counts even when _fire_sent_effect's own write
                 # failed; the transport already accepted the message. A blocked
                 # or refused transport never reaches this line and stays False.
+                _note(channel, True)
                 result["sent"] = True
                 result["channel"] = channel
                 result["why"] = ""
@@ -1275,8 +1313,11 @@ def fire_all_drafts(db, company_key=None):
     """Owner action: fire staged review drafts, paced and capped per click.
 
     Loops over leads with a draft_reply set, sends each via fire_lead_draft
-    (which re-checks caps + scrub per lead), and reports sent/skipped. Returns
-    {"pending": n, "fired": m, "sent": k, "skipped": j, "reasons": {...}}."""
+    (which re-checks caps + scrub per lead), and reports sent/skipped. Channel
+    transports are circuit-broken independently: three consecutive SMS failures
+    stop further SMS attempts in this sweep but leave email drafts running.
+    Returns {"pending": n, "attempted": m, "sent": k, "skipped": j,
+    "reasons": {...}, "circuit_broken": [...]}."""
     company_key = company_key if company_key in COMPANIES else None
     _ensure_draft_column(db)
     pending = []
@@ -1313,31 +1354,47 @@ def fire_all_drafts(db, company_key=None):
     sent = 0
     skipped = 0
     reasons = {}
-    consecutive_failures = 0
+    # One breaker per channel, not one for the whole sweep. SignalWire SMS was
+    # dead for five weeks (10DLC pending) and every text draft counted against a
+    # shared "3 consecutive failures" counter, so three SMS rejections aborted
+    # the click before the queued email drafts were ever attempted. A channel
+    # now breaks only itself; the other channel keeps sending.
+    consecutive = {"text": 0, "email": 0}
+    broken = set()
     for ck, lead_id in pending:
-        res = fire_lead_draft(db, ck, lead_id, force=True)
+        res = fire_lead_draft(db, ck, lead_id, force=True, skip_channels=broken)
+        attempts = res.get("attempts") or []
         if res.get("sent"):
             sent += 1
-            consecutive_failures = 0
-            if gap:
-                time.sleep(gap)
         else:
             skipped += 1
             why = res.get("why") or "unknown"
             reasons[why] = reasons.get(why, 0) + 1
-            # A dead transport fails the same way for every draft and each
-            # attempt pays a full connect timeout -- on 2026-11-15 that meant a
-            # single click sat in blocked SMTP calls long enough to look like
-            # the whole site was down. Stop after a few, and say why.
-            consecutive_failures += 1
-            if consecutive_failures >= 3:
-                reasons["stopped after 3 consecutive failures"] = 1
-                print(f"[auto-reply] fire-all stopping: 3 consecutive failures, last was {why}", flush=True)
-                break
+        # Score every attempt, win or lose. A text refusal that email rescued
+        # is still a dead text transport, and three of them should stop the
+        # sweep paying that timeout on every later draft.
+        for att in attempts:
+            channel = att.get("channel")
+            if channel not in consecutive:
+                continue
+            if att.get("ok"):
+                consecutive[channel] = 0
+            elif att.get("transport"):
+                # Only a transport/config fault counts. A policy hold
+                # (suppression, cadence, daily cap, replied) must never trip a
+                # channel breaker: the next draft may be perfectly sendable.
+                consecutive[channel] += 1
+                if consecutive[channel] >= 3 and channel not in broken:
+                    broken.add(channel)
+                    label = f"{channel} transport down — remaining {channel} drafts skipped"
+                    reasons[label] = reasons.get(label, 0) + 1
+                    print(f"[auto-reply] fire-all circuit-breaker: {label}", flush=True)
+        if res.get("sent") and gap:
+            time.sleep(gap)
     print(f"[auto-reply] fire-all: {total_pending} pending, {len(pending)} attempted, "
-          f"{sent} sent, {skipped} skipped", flush=True)
+          f"{sent} sent, {skipped} skipped, broken={sorted(broken) or 'none'}", flush=True)
     return {'pending': total_pending, 'attempted': len(pending), 'sent': sent,
-            'skipped': skipped, 'reasons': reasons,
+            'skipped': skipped, 'reasons': reasons, 'circuit_broken': sorted(broken),
             'capped': total_pending > len(pending)}
 
 

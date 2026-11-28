@@ -4,6 +4,72 @@
 
 ---
 
+## 2026-11-28 — Session 35: Channel-Isolated Fire-All + Free Email Lane
+
+Owner asked for two architectural fixes so a dead SMS transport and an empty
+Tracerfy balance can no longer hold back email outreach. Code and tests only:
+no live message was sent and no production row was written.
+
+### 1. Fire all drafts: one circuit breaker per channel
+
+`auto_reply.fire_lead_draft` now returns `attempts` for every channel it tried
+(`channel`, `ok`, `transport`, `why`) and accepts `skip_channels`.
+`fire_all_drafts` counts consecutive **transport** failures separately for
+`text` and `email`; three open a breaker for that channel only, and the sweep
+keeps running. The old shared counter stopped everything on the third SMS
+rejection — the 2026-11-27 click logged `2 sent, 3 skipped` and left 20 drafts
+untouched.
+
+- A text refusal that the email fallback rescues still counts against `text`;
+  otherwise a dead SMS leg is invisible. A success resets that channel.
+- Policy holds (suppression, cadence, daily cap, replied) are
+  `transport=False` and never trip a breaker. Missing transport config and
+  provider refusals are `transport=True`.
+- `force=True` remains the owner's manual override, so the sweep's only policy
+  hold in practice is suppression; the classification also covers the
+  `force=False` callers (`lead_enrich_loop`).
+- The API result adds `circuit_broken`.
+
+### 2. Daily loop: existing emails no longer sit behind Tracerfy
+
+`lead_enrich_loop.select_email_ready` selects live leads with a real email, a
+real address, no staged draft, and no prior outbound email to that address.
+They run **before** the paid waterfall, skip `data_enrichment.lookup_address`
+entirely, and stage + fire through the normal policy. Once any lookup reports
+"out of lookup credits", later lookups in that pass are skipped
+(`lookups_skipped`) instead of repeating the same 402 for every address.
+
+The audit confirmed the old gap: `select_batch` only returned leads with no
+real email and no phone, so an already-enriched contact was never processed by
+the daily loop at all. The summary now carries `ready` and `lookups_skipped`,
+and the stale module docstring ("nothing here sends") was corrected.
+
+Read-only production probe of the new selector: **67 leads** currently qualify
+for the free email lane; the 25/day cap returns the newest 25, all
+`permit_finder`, all with addresses.
+
+### 3. Tests
+
+- New `test_fire_all_channel_isolation.py` (7): 3 SMS failures then an email
+  draft still sends; the email breaker leaves SMS running; a rescued email send
+  still counts the SMS fault; policy holds never trip a breaker; both breakers
+  stay independent; `skip_channels` drops only the named leg; all channels
+  broken returns a clean skip.
+- `test_lead_enrich_loop.py` (+2): the free lane never takes an already-emailed
+  address; a 0-credit pass still stages and fires an email-ready lead and stops
+  after the first 402 lookup.
+
+### 4. Gate and deploy state
+
+- `bash scripts/quality_gate.sh`: **1393 passed, 40 skipped, 0 failed**;
+  pyflakes 0 blocking; brand check clean.
+- **Not deployed.** The first daily pass after a deploy would send live email to
+  existing contacts, and this session was told not to send live messages.
+  Production remains clean at `6c333aa`. Deploy on explicit approval; the next
+  00:11 ET pass would then email up to 25 ready leads (67 eligible today).
+
+---
+
 ## 2026-11-28 — Session 34: Why Outbound Email Is Silent (Read-Only Diagnosis)
 
 Owner asked why emails cannot go out. Read-only audit of production

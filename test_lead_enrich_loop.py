@@ -167,6 +167,128 @@ def test_select_batch_orders_newest_first_and_filters_unreachable():
     assert params[:-1] == dead + social
 
 
+def test_select_email_ready_only_takes_unemailed_contacts():
+    """The free lane: a real email, no staged draft, and no prior outbound
+    email to that address. The NOT EXISTS clause is what keeps the first-touch
+    copy honest instead of re-mailing the one cold email a lead already got."""
+    db = _Db(cursor=_Cur(rows=[]))
+    loop.select_email_ready(db, 5)
+    sql, params = db._cur.executed[0]
+    assert "@lead.local" in sql
+    assert "NOT EXISTS" in sql
+    assert "cl.channel = 'email'" in sql
+    assert "draft_reply" in sql
+    assert params[-1] == 5
+
+
+def test_zero_credit_pass_still_sends_a_lead_that_already_has_an_email(monkeypatch):
+    """Tracerfy 402 must not hold back outreach we can already address.
+
+    A lead with a valid email is staged and fired before the paid waterfall is
+    touched. Once the first lookup reports an empty balance, every later lookup
+    in that pass is skipped -- but the email-ready lead has already gone out.
+    """
+    monkeypatch.setenv("DISABLE_LEAD_ENRICH", "false")
+    monkeypatch.setenv("LEAD_AUTO_SEND", "1")
+    monkeypatch.delenv("LEAD_ENRICH_MAX", raising=False)
+
+    ready = {
+        "id": 901, "name": "Ready Lead", "email": "ready@example.com",
+        "phone": "", "address": "1 READY RD, Norfolk, VA 23510",
+        "source": "permit_finder", "status": "new", "draft_reply": None,
+    }
+    stale = [
+        {"id": 902, "name": "Stale One", "email": "", "phone": "",
+         "address": "2 STALE RD, Norfolk, VA 23510",
+         "source": "permit_finder", "status": "new", "draft_reply": None},
+        {"id": 903, "name": "Stale Two", "email": "", "phone": "",
+         "address": "3 STALE RD, Norfolk, VA 23510",
+         "source": "permit_finder", "status": "new", "draft_reply": None},
+    ]
+
+    class _SmartCur:
+        def __init__(self):
+            self.rows = []
+            self.rowcount = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            self.rowcount = 1
+            if "CREATE TABLE IF NOT EXISTS app_settings" in sql:
+                self.rows = []
+            elif "SELECT value FROM app_settings" in sql:
+                self.rows = [{"value": None}]
+            elif "cl.channel = 'email'" in sql and "NOT EXISTS" in sql:
+                self.rows = [ready]
+            elif "FROM leads" in sql and "ORDER BY id DESC LIMIT" in sql:
+                self.rows = stale
+            else:
+                self.rows = []
+
+        def fetchall(self):
+            return self.rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+    class _SmartDb:
+        def __init__(self):
+            self._cur = _SmartCur()
+
+        def cursor(self):
+            return self._cur
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    import skiptrace_service
+    monkeypatch.setattr(skiptrace_service, "backfill_lead_zips",
+                        lambda *a, **k: {"resolved": 0, "examined": 0})
+
+    lookups = []
+
+    def _quota(*a, **k):
+        lookups.append(a[1] if len(a) > 1 else "?")
+        return {"name": "", "email": "", "phone": "",
+                "steps": ["skip_sherpa: Tracerfy is out of lookup credits (402)."]}
+
+    monkeypatch.setattr(loop.data_enrichment, "lookup_address", _quota)
+    monkeypatch.setattr(loop, "record_health", lambda *a, **k: None)
+
+    fired = []
+
+    def _fire(db, company_key, lead_id):
+        fired.append(lead_id)
+        return {"sent": True}
+
+    monkeypatch.setattr(loop.auto_reply, "_review_mode", lambda: False)
+    monkeypatch.setattr(loop.auto_reply, "fire_lead_draft", _fire)
+
+    result = loop.run_once(db=_SmartDb(), force=True)
+
+    assert result["ready"] == 1, "the email-ready lead is examined without a lookup"
+    assert result["drafts"] == 1
+    assert result["sent"] == 1
+    assert fired == [901], "the existing-email lead is sent despite 0 credits"
+    # One lookup hits the 402; the second address is skipped instead of paying
+    # for the same known failure again.
+    assert len(lookups) == 1
+    assert result["lookups_skipped"] == 1
+    assert "out of credits" in result["skipped"]
+
+
+
 # --- the waterfall ----------------------------------------------------------
 
 def test_waterfall_never_bills_sherpa_without_a_zip(monkeypatch):
