@@ -342,9 +342,9 @@ def test_pdl_is_out_of_the_waterfall():
 # --- drafting, not sending --------------------------------------------------
 
 def test_first_touch_draft_carries_the_business_line_only():
-    subject, body = loop.first_touch_draft("Bruce Oleary", "123 Main St")
+    subject, body = loop.first_touch_draft("Test Customer", "123 Main St")
     assert subject == loop.SUBJECT
-    assert "Hi Bruce," in body
+    assert "Hi Test," in body
     assert "846-9275" in body
     # The personal mobile belongs to lending material only.
     assert "252-665-5891" not in body

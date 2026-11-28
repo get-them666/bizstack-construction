@@ -198,10 +198,10 @@ def test_skip_channels_drops_only_the_named_leg(monkeypatch):
     """
     lead = {
         "id": 7,
-        "name": "Bruce Oleary",
+        "name": "Test Customer",
         "email": "owner@example.com",
         "phone": "+17575551212",
-        "draft_reply": "Hello from BuildStack Construction\nHi Bruce, quick note.",
+        "draft_reply": "Hello from BuildStack Construction\nHi Test, quick note.",
     }
 
     class _LeadCur(_Cur):
@@ -261,10 +261,10 @@ def test_text_draft_with_no_email_and_sms_skipped_explains_itself(monkeypatch):
     It must come back with a human reason, not a blank 'unknown'."""
     lead = {
         "id": 9,
-        "name": "Bruce Oleary",
+        "name": "Test Customer",
         "email": "",
         "phone": "+17575551212",
-        "draft_reply": "[BOT DRAFT REPLY – text, not sent] To: +17575551212\nHi Bruce.",
+        "draft_reply": "[BOT DRAFT REPLY – text, not sent] To: +17575551212\nHi Test.",
     }
 
     class _LeadCur(_Cur):
@@ -297,10 +297,10 @@ def test_text_draft_with_no_email_and_sms_skipped_explains_itself(monkeypatch):
 def test_every_channel_broken_returns_a_clean_skip(monkeypatch):
     lead = {
         "id": 8,
-        "name": "Bruce Oleary",
+        "name": "Test Customer",
         "email": "owner@example.com",
         "phone": "+17575551212",
-        "draft_reply": "Hello from BuildStack Construction\nHi Bruce, quick note.",
+        "draft_reply": "Hello from BuildStack Construction\nHi Test, quick note.",
     }
 
     class _LeadCur(_Cur):

@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-11-28 — Session 37: Test Fixture Anonymised
+
+Replaced the real-name fixture **Bruce Oleary** / **Hi Bruce** with
+**Test Customer** / **Hi Test** in `test_fire_all_channel_isolation.py` and
+`test_lead_enrich_loop.py`. No production code, data, or deploy dir changed.
+
+- `./venv/bin/python -m pytest -q`: **1394 passed, 40 skipped, 0 failed**.
+- `scripts/quality_gate.sh`: passed; pyflakes 0 blocking; brand check clean.
+- Not deployed; production remains at `6c333aa`.
+
+---
+
 ## 2026-11-28 — Session 36: Broom Service Port of the Email-Isolation Fixes
 
 Ported Session 35 to `~/bizstack-hosts` (Broom Service) at the owner's request.
