@@ -182,7 +182,8 @@ def select_email_ready(db, limit: int) -> list:
         + ",".join(["%s"] * len(dead)) + ") "
         "  AND NOT EXISTS ("
         "    SELECT 1 FROM comms_logs cl WHERE cl.channel = 'email' "
-        "      AND cl.direction = 'outbound' AND LOWER(cl.recipient) = LOWER(leads.email)"
+        "      AND cl.direction = 'outbound' "
+        "      AND LOWER(TRIM(cl.recipient)) = LOWER(TRIM(leads.email))"
         "  ) "
         "ORDER BY id DESC LIMIT %s"
     )
