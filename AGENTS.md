@@ -176,3 +176,19 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
 - Ads spend real money and budgets persist after the session ends. Never change a budget, schedule or creative without approval for that change (see §7).
 
 ---
+
+## 11. Outbound Isolation & Test Fixture Privacy
+
+### Outbound channel isolation
+
+- `auto_reply.py` keeps **one transport circuit breaker per channel** — `consecutive["text"]` and `consecutive["email"]`. Three consecutive transport failures stop only that channel for the sweep; queued drafts for the healthy channel must keep sending. Never reintroduce a shared failure counter.
+- Policy holds (suppression, cadence, daily cap, replied) are reported as `transport=False` and must never trip a breaker. A text refusal rescued by the email fallback still counts against the text breaker.
+- `lead_enrich_loop.select_email_ready` is the **free email lane**: a lead with a real, non-`@lead.local` email is staged and sent without any Tracerfy lookup. Never gate existing-email outreach on the paid balance. A 402 must stop further lookups for that pass, not the send.
+- Regression coverage: `test_fire_all_channel_isolation.py`, `test_lead_enrich_loop.py`.
+
+### Test fixture privacy
+
+- **Never** use a real person's name, email address, phone number, street address, or account number in a unit test fixture.
+- Use generic placeholders: `Test Customer`, `owner@example.com`, `customer@example.com`, `+15555550100`, `123 Main St`.
+- Real owner and customer details belong in env vars or the secret store, never in the test suite. Historical fixtures may exist; do not add new ones and anonymise them when touched.
+

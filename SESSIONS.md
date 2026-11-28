@@ -4,6 +4,52 @@
 
 ---
 
+## 2026-11-28 — Session 38: Email-Isolation Work Complete and Deployed
+
+Records the full sequence and the production deployment completed today. No
+production code was changed in this documentation pass; the deployment was
+verified read-only against the droplet.
+
+### Sequence
+
+1. **Channel-isolated circuit breakers** (`auto_reply.py`): `fire_lead_draft`
+   now returns per-channel `attempts`, and `fire_all_drafts` tracks
+   `consecutive["text"]` and `consecutive["email"]` separately. Three transport
+   failures break only that channel; queued email drafts keep sending. Policy
+   holds (suppression, cadence, daily cap, replied) are `transport=False` and
+   never trip a breaker. A text refusal rescued by the email fallback still
+   counts against text.
+2. **Free email lane** (`lead_enrich_loop.py`): `select_email_ready` returns
+   live leads with a real email, a real address, no staged draft and no prior
+   outbound email. They run before the paid waterfall, never call Tracerfy, and
+   are staged/sent even when the balance is 0. After a 402, the rest of that
+   pass skips lookups (`lookups_skipped`) instead of repeating the failure.
+3. **Fixture anonymisation**: `Bruce Oleary` / `Hi Bruce` →
+   `Test Customer` / `Hi Test` in `test_fire_all_channel_isolation.py` and
+   `test_lead_enrich_loop.py`. Commit `c0c94b0`.
+
+### Production deployment (verified)
+
+- `/opt/bizstack/construction` is at HEAD `c0c94b0` and clean.
+- `bizstack-construction` was rebuilt and recreated; `docker ps` shows
+  `bizstack-construction-1` up.
+- md5 match inside and outside the running container:
+  - `auto_reply.py` — `63d9738b6d8a42cac8bef8ace3ba8313`
+  - `lead_enrich_loop.py` — `d9ca711e9551a21b4209043b716f6616`
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+
+### Remaining operational items
+
+1. Top up **Tracerfy credits** to resume new permit enrichment.
+2. Fix **SignalWire 10DLC** (brand/campaign pending since 2026-10-21) and
+   correct the Broom number in the campaign samples to restore SMS.
+3. Reactivate **Meta ad account `2951098035230260`** to restore inbound website
+   leads.
+
+No live message was sent by this documentation pass.
+
+---
+
 ## 2026-11-28 — Session 37: Test Fixture Anonymised
 
 Replaced the real-name fixture **Bruce Oleary** / **Hi Bruce** with
