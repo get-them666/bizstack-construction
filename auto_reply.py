@@ -1183,10 +1183,12 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False, skip_channels=None
             if channel == "email":
                 recipient = (lead.get("email") or "").strip()
                 if not _smoke_recipient_email(recipient):
+                    result["why"] = result["why"] or "no usable email address"
                     continue
             else:
                 recipient = _phone_e164(lead.get("phone"))
                 if not _valid_phone(recipient):
+                    result["why"] = result["why"] or "no usable phone number"
                     continue
             # Absolute suppression gate. Runs even when force=True: the owner's
             # manual "Send this reply" overrides the cadence policy, never a
@@ -1285,6 +1287,8 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False, skip_channels=None
     except Exception as exc:
         result["why"] = f"fire failed: {exc}"[:300]
         print(f"[auto-reply {company_key}] fire draft failed for lead {lead_id}: {exc}", flush=True)
+    if not result["attempts"] and not result["why"]:
+        result["why"] = "no usable recipient for the remaining draft channel(s)"
     return result
 
 

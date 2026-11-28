@@ -256,6 +256,44 @@ def test_skip_channels_drops_only_the_named_leg(monkeypatch):
     ]
 
 
+def test_text_draft_with_no_email_and_sms_skipped_explains_itself(monkeypatch):
+    """After the SMS breaker opens, a text-only draft has nothing left to try.
+    It must come back with a human reason, not a blank 'unknown'."""
+    lead = {
+        "id": 9,
+        "name": "Bruce Oleary",
+        "email": "",
+        "phone": "+17575551212",
+        "draft_reply": "[BOT DRAFT REPLY – text, not sent] To: +17575551212\nHi Bruce.",
+    }
+
+    class _LeadCur(_Cur):
+        def __init__(self):
+            super().__init__([])
+
+        def execute(self, sql, params=None):
+            if "SELECT * FROM leads WHERE id" in sql:
+                self.rows = [lead]
+            else:
+                self.rows = []
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+    class _LeadDb(_Db):
+        def __init__(self):
+            self._cur = _LeadCur()
+
+    monkeypatch.setattr(auto_reply, "_ensure_draft_column", lambda db: None)
+
+    result = auto_reply.fire_lead_draft(
+        _LeadDb(), "construction", 9, force=True, skip_channels={"text"})
+
+    assert result["sent"] is False
+    assert result["attempts"] == []
+    assert result["why"], "a skip must explain itself"
+
+
 def test_every_channel_broken_returns_a_clean_skip(monkeypatch):
     lead = {
         "id": 8,

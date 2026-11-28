@@ -50,18 +50,19 @@ for the free email lane; the 25/day cap returns the newest 25, all
 
 ### 3. Tests
 
-- New `test_fire_all_channel_isolation.py` (7): 3 SMS failures then an email
+- New `test_fire_all_channel_isolation.py` (8): 3 SMS failures then an email
   draft still sends; the email breaker leaves SMS running; a rescued email send
   still counts the SMS fault; policy holds never trip a breaker; both breakers
-  stay independent; `skip_channels` drops only the named leg; all channels
-  broken returns a clean skip.
+  stay independent; `skip_channels` drops only the named leg; a text-only draft
+  after the SMS breaker returns a named reason; all channels broken returns a
+  clean skip.
 - `test_lead_enrich_loop.py` (+2): the free lane never takes an already-emailed
   address; a 0-credit pass still stages and fires an email-ready lead and stops
   after the first 402 lookup.
 
 ### 4. Gate and deploy state
 
-- `bash scripts/quality_gate.sh`: **1393 passed, 40 skipped, 0 failed**;
+- `bash scripts/quality_gate.sh`: **1394 passed, 40 skipped, 0 failed**;
   pyflakes 0 blocking; brand check clean.
 - **Not deployed.** The first daily pass after a deploy would send live email to
   existing contacts, and this session was told not to send live messages.
