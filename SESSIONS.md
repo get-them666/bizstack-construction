@@ -4,6 +4,50 @@
 
 ---
 
+## 2026-11-28 — Session 39: Tuple-Row Resilience + Broom No-Reply Guards
+
+Two follow-up fixes requested today. No live message was sent and nothing was
+deployed in this session.
+
+### Construction: `fire_all_drafts` accepts plain tuple rows
+
+- New `_row_id(row)` reads `id` from a dict-row or `row[0]`. Both the
+  company-scoped and all-companies branches use it, so a CLI caller with a
+  standard `psycopg.connect()` cursor (without `dict_row`) no longer raises
+  `tuple indices must be integers`.
+- New regression test:
+  `test_fire_all_channel_isolation.py::test_fire_all_accepts_plain_tuple_rows`.
+
+### Broom: no-reply guards + tuple-row resilience
+
+Recorded in `~/bizstack-hosts` Session 12:
+
+- `auto_reply.is_no_reply` is an absolute block in `blocked_reason`,
+  `contact_policy_allows` (email), `ensure_lead_reply`, and
+  `auto_reply_to_lead`. `do-not-reply@*`, `noreply@*`, `no-reply@*`,
+  `mailer-daemon@*`, `postmaster@*`, including
+  `do-not-reply@pro.thumbtack.com`, never get an email draft or send.
+  The SMS leg still runs when a phone is present; with no phone the lead is
+  skipped cleanly.
+- `email_bot._should_skip` drops no-reply senders before the inbound AI reply
+  path, and the Thumbtack ingest/webhook prefer a real Reply-To/body address
+  or a `@lead.local` placeholder instead of the system sender.
+- `fire_all_drafts` and `lead_research.research_leads` normalize dict and tuple
+  rows; `research_leads` also handles a tuple `fetchone()` for the notes
+  marker.
+
+### Verification
+
+- Construction `scripts/quality_gate.sh`: **1395 passed, 40 skipped, 0
+  failed**; pyflakes 0 blocking; brand check clean.
+- Broom `pytest -q`: **360 passed, 4 failed** — the same four pre-existing
+  `test_vapi_materials.py` failures, unchanged by this work.
+- Commits: construction `f38b36d`; Broom `1fa8b81` (pushed to `origin/main`).
+- Not deployed: construction production remains at the verified `c0c94b0`
+  image; Broom production remains on the previous rsync build.
+
+---
+
 ## 2026-11-28 — Session 38: Email-Isolation Work Complete and Deployed
 
 Records the full sequence and the production deployment completed today. No

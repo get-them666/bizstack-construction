@@ -192,3 +192,14 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
 - Use generic placeholders: `Test Customer`, `owner@example.com`, `customer@example.com`, `+15555550100`, `123 Main St`.
 - Real owner and customer details belong in env vars or the secret store, never in the test suite. Historical fixtures may exist; do not add new ones and anonymise them when touched.
 
+### No-reply / notification addresses
+
+- `auto_reply.is_no_reply` is an **absolute block** in `blocked_reason`, `contact_policy_allows`, and `ensure_lead_reply`. Never stage or send email to `do-not-reply@*`, `noreply@*`, `no-reply@*`, `mailer-daemon@*`, or `postmaster@*` — including `do-not-reply@pro.thumbtack.com`.
+- A blocked email may still have a phone: drop only the email leg and let the SMS path run. With no phone, skip cleanly and stage nothing.
+- Thumbtack ingest must use a real Reply-To/body address or a `@lead.local` placeholder, never the system sender.
+
+### Row-shape resilience
+
+- Batch and CLI entry points (`fire_all_drafts`, research loops) must accept **both** `dict_row` rows and plain tuple rows. Normalize with a helper; never call `.get()` or index `["id"]` on an unnormalized row.
+
+
