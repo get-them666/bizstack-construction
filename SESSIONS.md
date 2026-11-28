@@ -44,6 +44,14 @@ No live message was sent and no production data or deploy dir was touched.
   is untouched and was already behind (`auto_reply.py` `0fc978a`,
   `lead_research.py` `0d6d3aa`).
 
+**Deploy-dir incident (corrected same session):** a docs-only fast-forward of
+`/opt/bizstack/construction` to `origin/main` also carried the undeployed
+Session 35 code commit, leaving the deploy tree ahead of the running image.
+The tree was clean and no owner work existed, so it was reset back to
+`6c333aa` (tag `pre-revert-email-isolation` preserves `4bbcc33`) and the
+container was not rebuilt. No message was sent. Production deliberately stays
+at `6c333aa` until the owner approves deploying the email-isolation code.
+
 ---
 
 ## 2026-11-28 — Session 35: Channel-Isolated Fire-All + Free Email Lane
