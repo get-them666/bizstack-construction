@@ -58,7 +58,8 @@ Replaced the real-name fixture **Bruce Oleary** / **Hi Bruce** with
 
 - `./venv/bin/python -m pytest -q`: **1394 passed, 40 skipped, 0 failed**.
 - `scripts/quality_gate.sh`: passed; pyflakes 0 blocking; brand check clean.
-- Not deployed; production remains at `6c333aa`.
+- Not deployed; production remains at `6c333aa`. *(Superseded by Session 38:
+  the code was deployed at `c0c94b0`.)*
 
 ---
 
