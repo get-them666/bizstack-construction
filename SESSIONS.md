@@ -4,6 +4,80 @@
 
 ---
 
+## 2026-11-28 — Session 34: Why Outbound Email Is Silent (Read-Only Diagnosis)
+
+Owner asked why emails cannot go out. Read-only audit of production
+(`comms_logs`, `transport_health`, container logs, env) and the send code paths.
+No code, template, env, or database row was changed and no message was sent.
+
+### The transport is not the problem
+
+- `transport_health.email` is **ok=True**, last probe 2026-11-28 19:47 UTC
+  ("daily Zoho probe"); `ZEPTOMAIL_TOKEN` is set and `SMTP configured: True`.
+- **Three real outbound emails left on 2026-11-27 20:58 UTC** (15:58 ET) to
+  leads #187, #1021 and #2114; 79 went out on 2026-11-22.
+- No SMTP/Zepto rejection in 72 h of container logs. The only send errors are
+  SignalWire SMS rejections.
+
+### What is actually starving the send path
+
+1. **Permit leads have no address to send to.** 196 permit leads created since
+   2026-11-18, and **all 196** hold only `con-permit-…@lead.local`; 461 of all
+   leads created in the last 14 days have no real email.
+2. **The only automated way to gain one is out of credit.** The daily
+   `lead_enrich_loop` resolves phones/emails through `skip_sherpa_service`,
+   which calls Tracerfy. The 2026-11-28 pass examined 25 leads, **enriched 0,
+   staged 0 drafts**, every step "Tracerfy is out of lookup credits (402)".
+   `transport_health.enrichment` is down with that detail. Balance was already
+   0 in Session 32.
+3. **No new lead supply.** Last new lead is #2981 on 2026-11-24 13:59 UTC.
+   `permit-scan added=0`; `lead-source found=0` (Scrap.io disabled,
+   BuildingConnected 403); no website quote lead since 2026-11-02; Meta ad
+   account disabled 2026-11-26, so the paid funnel is also off.
+4. **Existing contacts are spent.** `LEAD_MAX_TOUCHES=2` allows one cold touch
+   plus one follow-up after `LEAD_RETOUCH_DAYS=5`, then no more without a reply.
+   369 leads have had their first email and 108 the follow-up.
+   `send_bid_inquiry` additionally refuses any address already in
+   `comms_logs`.
+5. **28 drafts are staged, manual-only.** Nothing auto-fires
+   `leads.draft_reply`. `LEAD_AUTO_SEND=1` does auto-send only the draft the
+   enrich loop creates from a *newly gained* contact — and it gained none.
+6. The DNC scrub blocks cold **calls** only; it is not an email gate.
+
+### Why "Fire all drafts" also stops early
+
+- The 2026-11-27 20:58 UTC run logged `fire-all: 30 pending, 10 attempted,
+  2 sent, 3 skipped`, then `stopping: 3 consecutive failures, last was text
+  transport refused`.
+- 23 of the 28 staged drafts are **text** drafts. `fire_all_drafts` counts a
+  refused SMS as a consecutive failure and breaks the whole sweep at 3.
+  SignalWire SMS is dead (`inactive_campaign`, 10DLC pending since
+  2026-10-21), so every text draft is a guaranteed failure and the remaining
+  drafts — including email drafts — are never attempted. Each click is also
+  capped by `FIRE_ALL_MAX` (unset, so 10).
+
+### Owner actions that unblock email
+
+1. **Top up Tracerfy credits** — the single blocker. With credits the daily pass
+   can append contacts and auto-send first touches again (max 25 leads/day).
+2. **Fix SignalWire 10DLC** (brand `460486de-…`, campaign `a76073da-…`) so text
+   drafts stop aborting the fire-all sweep. Correct the Broom number in the
+   campaign samples in the same ticket (Session 33 finding from Session 32).
+3. **Reactivate Meta ad account `2951098035230260`** to restore inbound website
+   leads.
+4. Until then, the 5 staged **email** drafts can be fired individually from the
+   lead page instead of "Fire all drafts".
+
+### Verification
+
+- Production tree clean at `2284875` before and after the read-only probes.
+- `scripts/quality_gate.sh`: **1384 passed, 40 skipped, 0 failed**; pyflakes
+  0 blocking; brand check clean. `scripts/live_smoke.py`: 94 passed, 0 failed
+  (recorded after the docs commit).
+- No email, SMS, or call sent; no production row created or changed.
+
+---
+
 ## 2026-11-27 — Session 33: FTC DNC Account Has No Active Subscription
 
 The owner completed the FTC login attempt, but no scrub file was produced. The
