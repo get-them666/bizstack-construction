@@ -190,6 +190,31 @@ def test_sweep_records_both_breakers_independently(monkeypatch):
     assert {"text", "email"} <= calls[-1]
 
 
+def test_fire_all_accepts_plain_tuple_rows(monkeypatch):
+    """CLI callers connect without dict_row; the sweep must not die on tuples."""
+    _no_gap(monkeypatch)
+
+    class _TupleCur(_Cur):
+        def execute(self, sql, params=None):
+            self.rows = [(7,), (8,)] if "SELECT id FROM leads" in sql else []
+
+    db = _Db([])
+    db._cur = _TupleCur([])
+    seen = []
+
+    def fake_fire(db, company_key, lead_id, *, force=False, skip_channels=None):
+        seen.append(lead_id)
+        return {"sent": True, "channel": "email",
+                "attempts": [_attempt("email", transport=False, ok=True)]}
+
+    monkeypatch.setattr(auto_reply, "fire_lead_draft", fake_fire)
+
+    result = auto_reply.fire_all_drafts(db, "construction")
+
+    assert seen == [7, 8]
+    assert result["sent"] == 2
+
+
 def test_skip_channels_drops_only_the_named_leg(monkeypatch):
     """An email draft with the SMS leg broken still sends by email.
 

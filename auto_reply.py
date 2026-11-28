@@ -1313,6 +1313,21 @@ def _fire_cap() -> int:
         return 10
 
 
+def _row_id(row):
+    """The `id` column from a dict-row or a plain tuple row.
+
+    The web app connects with dict_row, but CLI scripts call fire_all_drafts
+    with a standard psycopg cursor, which returns tuples. Supporting both here
+    is what keeps a manual sweep from dying on "tuple indices must be integers".
+    """
+    if hasattr(row, "get"):
+        return row.get("id")
+    try:
+        return row[0]
+    except (TypeError, IndexError):
+        return None
+
+
 def fire_all_drafts(db, company_key=None):
     """Owner action: fire staged review drafts, paced and capped per click.
 
@@ -1338,7 +1353,7 @@ def fire_all_drafts(db, company_key=None):
                 # appended pairs, so a company-scoped call -- the only one the
                 # construction site makes -- raised "cannot unpack non-sequence
                 # int" and the Fire all drafts button 500'd.
-                pending = [(company_key, r["id"]) for r in cur.fetchall()]
+                pending = [(company_key, _row_id(r)) for r in cur.fetchall()]
             else:
                 for ck in COMPANIES:
                     cur.execute(
@@ -1346,7 +1361,7 @@ def fire_all_drafts(db, company_key=None):
                         "AND LOWER(COALESCE(draft_reply, '')) <> '' ORDER BY id;",
                         (ck,),
                     )
-                    pending += [(ck, r["id"]) for r in cur.fetchall()]
+                    pending += [(ck, _row_id(r)) for r in cur.fetchall()]
     except Exception as exc:
         print(f"[auto-reply] fire-all query failed: {exc}", flush=True)
         return {"pending": 0, "sent": 0, "skipped": 0, "errors": [f"query failed: {exc}"]}
