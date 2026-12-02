@@ -13,6 +13,8 @@ reaches for the connection and hits ``_ExplodingConn``.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import bid_costing
 import bid_opportunities
 
@@ -81,3 +83,24 @@ def test_bid_schema_runs_once(monkeypatch):
     before = len(log)
     bid_opportunities.ensure_schema(_ExplodingConn())
     assert len(log) == before, "repeat call must not issue any SQL"
+
+
+def test_force_still_runs_after_the_guard_is_set(monkeypatch):
+    """Boot must be able to force the migration a deploy's new columns need."""
+    monkeypatch.setattr(bid_costing, "_SCHEMA_READY", True)
+    monkeypatch.setattr(bid_costing, "_table_exists", lambda conn, name: True)
+    log = []
+    bid_costing.ensure_accounting_schema(_RecordingConn(log), force=True)
+    assert log, "force=True must not be skipped by the once-per-process guard"
+
+    monkeypatch.setattr(bid_opportunities, "_SCHEMA_READY", True)
+    log = []
+    bid_opportunities.ensure_schema(_RecordingConn(log), force=True)
+    assert log, "force=True must not be skipped by the once-per-process guard"
+
+
+def test_lifespan_forces_both_bid_schema_migrations():
+    source = (Path(__file__).resolve().parent / "construction_main.py").read_text(
+        encoding="utf-8")
+    assert "bid_opportunities.ensure_schema(conn, force=True)" in source
+    assert "bid_costing.ensure_accounting_schema(conn, force=True)" in source

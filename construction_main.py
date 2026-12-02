@@ -1136,7 +1136,10 @@ async def lifecycle(app: FastAPI):
     # seeded at boot: live pipeline does not belong in version control.
     try:
         with psycopg.connect(db_url, row_factory=dict_row) as conn:
-            bid_opportunities.ensure_schema(conn)
+            # Boot is the one place the DDL must always run. Request handlers call
+            # these too and rely on the once-per-process guard, but the guard must
+            # never decide that a deploy's new columns were "already handled".
+            bid_opportunities.ensure_schema(conn, force=True)
             direct_deposit.ensure_schema(conn)
             letter_batches.ensure_schema(conn)
             login_throttle.ensure_schema(conn)
@@ -1146,7 +1149,7 @@ async def lifecycle(app: FastAPI):
             # bid_opportunities with outcome columns and a projects FK, so it
             # runs after. takeoff and supplier_prices are independent of each
             # other and guard their own FKs.
-            bid_costing.ensure_accounting_schema(conn)
+            bid_costing.ensure_accounting_schema(conn, force=True)
             change_orders.ensure_schema(conn)
             takeoff.ensure_schema(conn)
             supplier_prices.ensure_schema(conn)
