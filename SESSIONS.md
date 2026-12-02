@@ -4,6 +4,92 @@
 
 ---
 
+## 2026-12-02 — Session 43: Approved Production Cleanup of Bid #18424 and Notes
+
+Owner-approved production data change. A pre-change backup exists at
+`/opt/bizstack/backups/bid_cleanup_20261202_tables.sql` (11 MB; tables
+`bid_opportunities`, `bid_source_emails`, `comms_logs`).
+
+### Bid #18424
+
+| Field | Before | After |
+|---|---|---|
+| `owner` | NATIONS PARCEL LLC | **Loberg Construction** |
+| `owner_of_record` | (empty) | **NATIONS PARCEL LLC** |
+| `reference` | NATIONS PARCEL LLC | unchanged (not in the approval scope) |
+
+`bid_source_emails` for 18424 went from **113 to 15**. The 15 kept are all
+`team@buildingconnected.com` with subject `Bid Invite: Port of Subs%`, and all
+15 still resolve to a body in `comms_logs`.
+
+Deleted links by source project (pre-change counts):
+
+| Project | Links |
+|---|---|
+| Port of Subs (total) | 21, of which 15 kept |
+| ODU Jim Jarrett Golf | 18 |
+| Learning Experience | 17 |
+| BidPrime digests | 14 |
+| Strawbridge Animal Care (NVA #1103) | 14 |
+| Other (deeply nested auto-replies, line-broken subjects) | 12 |
+| Chase Bank First Colonial | 7 |
+| Best Buy 421 Chesapeake | 6 |
+| ULTA #2131 Norfolk | 2 |
+| eVA B2B notices | 1 |
+| Cavender's Boot City | 1 |
+
+"Other" is auto-reply chains whose project name was truncated or split by a
+CRLF: it includes 2 Port of Subs auto-replies and the ASMEP plans update for
+Learning Experience. No genuine solicitation invite was removed.
+
+### Notes sanitisation
+
+Ran `bid_notes.sanitize()` over the stored data:
+
+- `bid_opportunities.notes`: **844** non-empty rows scanned, **39** rewritten.
+  Of those, 8 held invisible characters, 4 held percent escapes, and 28 were
+  whitespace-only changes. A follow-up scan reports **0** rows still needing
+  sanitisation.
+- `bid_source_emails.subject` / `sender`: 144 rows scanned, **0** changes.
+- `comms_logs.message_body` was deliberately **not** rewritten: it is the
+  verbatim email archive. Its bodies remain the source for re-ingestion.
+
+### Audit: what the swallowed emails were, and what is recoverable
+
+Before deleting, every one of the 98 links was checked: **98/98** have their
+body preserved in `comms_logs`, so nothing was lost and re-ingestion is possible
+from the archive.
+
+Projects with **no bid row** after the cleanup (need a decision, not re-ingested
+automatically):
+
+1. ODU Jim Jarrett Golf Facilities Renovation
+2. The Learning Experience – Chesapeake, VA
+3. NVA #1103 – Strawbridge Animal Care
+4. ULTA #2131 – Norfolk, VA
+5. Cavender's Boot City – Chesapeake, VA
+
+Projects that already have their own bid: Chase Bank #18393 (14 links of its
+own) and Best Buy #18026 / #18325 / #18326 / #18364 / #18405.
+
+### Duplicate Port of Subs bid found
+
+Bid **#18617** "Port of Subs-Virginia Beach" already exists: source `manual`,
+created 2026-12-02 04:59 UTC, owner "Loberg Construction - Cathi Boldwyn",
+reference `B26-0281`, no notes, no documents, no source-email links.
+
+So the board now has two Port of Subs rows: #18424 (the corrected import, with
+the 15 genuine invite links) and #18617 (a manual entry). Merging or retiring
+one of them needs an owner decision; only #18424 was in the approved scope.
+
+### Verification
+
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+- Bid 18424: owner / owner_of_record correct; 15 links, all Port of Subs, all
+  with bodies; notes clean at the database level.
+- `bid_source_emails` total across the board: 144 → 46.
+- No code change was made; production tree remains clean.
+
 ## 2026-12-02 — Session 42: Solicitation Email Cross-Linking, Notes Encoding, GC vs Owner
 
 Investigated without live sends and without editing production rows. All
