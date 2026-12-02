@@ -4,6 +4,117 @@
 
 ---
 
+## 2026-12-02 — Session 41: Site Outage — Lock Pile-Up Froze the Event Loop
+
+`construction.bizstackperks.com` stopped answering at roughly **07:16 UTC**
+while `bizstackperks.com` stayed up. No live message was sent; no production
+data was changed.
+
+### Symptom
+
+DNS resolved, TCP 443 accepted, TLS completed, and Caddy was healthy, but the
+request never reached the app. From inside the Docker network, `/health`,
+`/robots.txt` and even `/static/css/tailwind.css` all timed out. The container
+was `Up`, `Running=true`, `RestartCount=0` — alive but completely wedged.
+
+### Root cause
+
+A Postgres lock queue, confirmed in `pg_stat_activity`:
+
+1. A request held a pooled connection **`idle in transaction`** while doing
+   slow work (bid takeoff/AI extraction). It held a read lock on
+   `bid_documents` (then `bid_costs`).
+2. `bid_opportunities.ensure_schema()` and
+   `bid_costing.ensure_accounting_schema()` were called from **live request
+   handlers** (`/bids`, `/bids/{id}`, uploads, takeoff) as well as startup.
+   Every call re-ran the full `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`
+   block. `ALTER TABLE` needs an `ACCESS EXCLUSIVE` lock, so it queued behind
+   the open transaction.
+3. Once the `ALTER` was queued, every later read queued behind it. The calling
+   handlers are `async def` but use psycopg synchronously, so the lock wait
+   blocked the event loop and the whole process stopped serving — which is why
+   static files timed out too.
+
+Clearing the first leaked backend (`pg_terminate_backend`) only moved the pile
+up from `bid_documents` to `bid_costs`, which is what proved the DDL was the
+trigger rather than the one leaked query.
+
+### Recovery (07:38 UTC)
+
+- Backed up nothing on the app; the leaked transaction held only a `SELECT`,
+  so terminating it lost no writes.
+- `docker restart bizstack-construction-1`. `/health` returned 200 after 6s.
+- All public pages 200 in ~0.13s; `scripts/live_smoke.py` **94 passed, 0
+  failed**.
+- Outage window was about 22 minutes.
+
+### Permanent fix
+
+`bid_costing.py` and `bid_opportunities.py` now use the same per-process
+`_SCHEMA_READY` guard already used by `followups.py`, `today.py` and
+`skiptrace_service.py`:
+
+- The DDL runs once, after the first successful `conn.commit()`; later calls
+  return before touching the connection, so no `ALTER TABLE` is issued on live
+  traffic.
+- A `force=True` argument is available for an explicit re-run.
+- If startup fails, the flag stays `False`, so the request path still
+  bootstraps schema on a fresh database.
+
+Regression: `test_bid_schema_once.py` proves the repeat call issues no SQL by
+handing it a connection that raises on any attribute access; it fails without
+the guard.
+
+### Captured production-only work
+
+Production held four uncommitted `docs/*.html` edits correcting the footer
+number from Broom `(757) 908-7121` to construction `(757) 846-9275`. They were
+copied to `/opt/bizstack/backups/prod-docs-20261202/`, applied unchanged to
+`main`, and are now committed (`2d96e43`). Without this the next build would
+have reverted them.
+
+### Deploy
+
+- Commits: `2d96e43` (docs phone fix), `0cbd362` (schema guard + test).
+- Pushed `a94bd33..0cbd362` to `origin/main`.
+- Production was at `c0c94b0`; working tree was made clean, the four docs files
+  backed up, then `git merge --ff-only origin/main` to `0cbd362`.
+- Built and recreated only `bizstack-construction-1`
+  (`docker compose build construction && docker compose up -d construction`).
+- Running container contains the guard (`_SCHEMA_READY` present in both files).
+- Post-deploy `scripts/live_smoke.py`: **94 passed, 0 failed**; `/`,
+  `/health`, `/services`, `/about`, `/contact`, `/get-started`,
+  `/instant-quote` all 200; `/bids` does not render protected content.
+- Production `git status --short` is empty and local `HEAD` is pushed.
+
+### Verification
+
+- `scripts/quality_gate.sh`: **1397 passed, 40 skipped, 0 failed**; pyflakes 0
+  blocking; brand check clean.
+- No `908-7121` / `17579087121` in construction templates or config.
+
+### Local environment note
+
+The full suite initially errored 51 times in `test_ledger.py` because local
+Postgres was not running. Cause: a stale
+`/usr/local/var/postgresql@18/postmaster.pid` (PID dead) blocked
+`brew services start postgresql@18`. Removing the stale lock and starting with
+`pg_ctl -D /usr/local/var/postgresql@18 start` restored the suite. This is a
+local-tooling issue, not a repo change; future sessions should check Postgres
+is up before treating `test_ledger.py` errors as regressions.
+
+### Remaining
+
+1. `bid_detail_page` and other `async def` handlers still call psycopg
+   synchronously. The guard removes the DDL trigger, but a slow query can
+   still block the event loop. Moving these handlers to `def` (threadpool) or
+   to an async driver is the structural follow-up; not done here to keep the
+   diff minimal.
+2. Consider a `lock_timeout` on schema DDL as defence in depth.
+3. Existing owner-side items from Session 40 are unchanged.
+
+---
+
 ## 2026-11-28 — Session 40: Day Summary, Hardening & Production Verification
 
 Consolidated record of today's email-outreach work. This documentation pass
