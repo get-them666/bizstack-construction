@@ -4,6 +4,71 @@
 
 ---
 
+## 2026-12-02 — Session 45: Bid Due-State, Unbid Expiry, Outcome Follow-Up
+
+Code implemented, tested and deployed. **The one-off production row sweep has
+not run** — it is waiting for owner approval (see the preview at the bottom).
+
+### 1. Due state
+
+`bid_opportunities.due_state(status, due_date, today)` is now the single answer
+used by `bids.html` and `bid_detail.html` (registered as the `bid_due` filter):
+
+- `new` / `drafting` past due → `overdue` (red)
+- `sent` / `shortlist` → `Submitted · due <date>` (blue), never overdue
+- `won` / `lost` / `withdrawn` → plain date, never red/amber
+- `new` / `drafting` within 10 days → amber `Nd left`
+
+### 2. Unbid expiry
+
+- Additive columns `archived_at`, `archive_reason`.
+- `archive_expired_unsubmitted()` archives (never deletes) `new`/`drafting` rows
+  past `BID_EXPIRY_GRACE_DAYS` (default 1). Reversible.
+- `list_bids` / `count_bids` / `stats` hide archived rows by default; the board
+  has an **Archived** toggle and hides terminal statuses from the active view.
+- `bid_housekeeping` runs hourly and on board load / ingest.
+- **`BID_EXPIRY_AUTO` is unset (off)** so the deploy could not rewrite the board
+  before approval. Enabling it later turns the automatic sweep on.
+
+### 3. Outcomes and follow-up
+
+- `bid_outcome_detect` reads award/loss phrases, matches only `sent`/`shortlist`
+  bids (reference, half the name tokens, or contact address; a tie is skipped),
+  and writes to the new `bid_outcome_signals` table. It never changes status.
+- The card shows *Possible lost detected* with **Mark lost** / **Dismiss**, and
+  every card gains one-click **Won** / **Lost**.
+- `POST /api/bids/{id}/outcome-signal` applies the status (and writes the
+  outcome columns) or dismisses the signal.
+- `POST /api/bids/{id}/request-status` sends the editable check-in draft through
+  the existing fail-closed suppression gate and logs to `comms_logs`.
+- `bid_housekeeping` records one `status_reminder` per aging bid per window;
+  nothing is auto-sent.
+
+### Deploy
+
+- Commit `619cffc`; production fast-forwarded, image rebuilt and recreated.
+- Schema: `archived_at` / `archive_reason` present; `bid_outcome_signals`
+  created; **0** rows archived.
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+- Gate: **1428 passed, 40 skipped, 0 failed**; pyflakes 0 blocking; brand clean.
+
+### Production preview (read-only)
+
+`./venv/bin/python scripts/bid_cleanup.py` (run in the container) reports:
+
+- **A. 22 unsubmitted past-due rows** would be archived: 12 `Bid Alert`
+  digests, plus VEG (18027/18028/18032), Stanton Optical (18041/18043),
+  Harbor Rd (18046/18048), Best Buy (18364/18026/18326).
+- **B. 12 submitted rows aging 7+ days**: Stanton Optical 18042, Hilton Garden
+  Inn 18044, VEG Embree 18029/18030/18031, VEG Loberg 18033–18038, Hallway
+  18350.
+- **C. 1 outcome match**: `comms_logs` 420707 → Hilton Garden Inn **#18044**
+  (`lost`: "you have not been awarded this project"). No other inbound message
+  matched a submitted bid.
+
+Awaiting approval to run `--archive-expired`, `--scan-outcomes`, and decide
+whether #18044 should be set to `lost` directly.
+
 ## 2026-12-02 — Session 44: Port of Subs Merge and Re-ingest of Five Projects
 
 Owner-approved. Pre-change backup:
