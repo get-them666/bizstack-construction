@@ -4,6 +4,82 @@
 
 ---
 
+## 2026-12-02 — Session 46: Applied Bid Cleanup and Enabled Automatic Expiry
+
+Owner-approved production data change. Backups taken first:
+
+- `/opt/bizstack/backups/bid_cleanup_apply_20261202_pre.sql` (11 MB;
+  `bid_opportunities`, `bid_source_emails`, `bid_outcome_signals`,
+  `comms_logs`, `bid_autopilot_log`).
+- `/opt/bizstack/backups/construction.env.20261202`.
+
+### 1. Archived the 22 unsubmitted past-due bids
+
+`scripts/bid_cleanup.py --archive-expired` → **archived 22 of 22**. All carry
+`archive_reason = 'expired_unsubmitted'`; status was left untouched.
+
+IDs: `18026, 18027, 18028, 18032, 18041, 18043, 18046, 18048, 18326, 18351,
+18358, 18364, 18391, 18394, 18399, 18412, 18414, 18418, 18427, 18430, 18431,
+18509`.
+
+These are the 12 `Bid Alert` digests plus VEG 18027/18028/18032, Stanton
+Optical 18041/18043, Harbor Rd 18046/18048 and Best Buy 18364/18026/18326.
+
+### 2. Backfilled outcome signals, marked #18044 lost
+
+`scripts/bid_cleanup.py --scan-outcomes` → examined **3,360** inbound messages
+and wrote **1** signal:
+
+- `comms_logs` 420707 → **#18044 Hilton Garden Inn - Town Center**, `lost`.
+- #18044 set to `lost`, `lost_date = 2026-12-02`, reason
+  `Not awarded — "you have not been awarded this project" (comms_logs 420707)`.
+- The signal was dismissed after applying, so the card does not show the banner
+  on an already-decided bid. The row remains for audit (1 total, 0 open).
+
+No other inbound message matched a submitted bid; no win was detected.
+
+### 3. Automatic expiry enabled
+
+`BID_EXPIRY_AUTO=1` added to `/opt/bizstack/construction.env` (line 171; no
+other value changed) and the container recreated. `printenv BID_EXPIRY_AUTO`
+inside the container returns **1**.
+
+The hourly loop and the board-load call now archive future `new`/`drafting`
+rows past the 1-day grace window without manual intervention. A manual
+`bid_housekeeping.run_once()` after the switch reported:
+`{'archived': 0, 'would_archive': 0, 'aging': 11, 'reminders': 11}` — every
+eligible row was already handled, and 11 reminders were logged for the
+remaining aging submitted bids. Reminders are log rows only; nothing is sent.
+
+### Final board counts (non-permit)
+
+| | Before | After |
+|---|---|---|
+| Board rows | 1,014 | 1,014 |
+| Active board (non-archived, non-terminal) | 1,013 | **990** |
+| Archived | 0 | **22** |
+
+Active, non-archived statuses after cleanup:
+
+| status | count |
+|---|---|
+| new | 977 |
+| drafting | 1 |
+| sent | 11 |
+| shortlist | 1 |
+| lost | 1 |
+| withdrawn | 1 |
+
+#18044 is no longer on the active board.
+
+### Verification
+
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+- All 22 archived IDs match the approved Section A list exactly.
+- `archive_reason` is `expired_unsubmitted` for all 22.
+- Production `git status --short` is empty; container running with 0 restarts.
+- No deletions were performed.
+
 ## 2026-12-02 — Session 45: Bid Due-State, Unbid Expiry, Outcome Follow-Up
 
 Code implemented, tested and deployed. **The one-off production row sweep has
