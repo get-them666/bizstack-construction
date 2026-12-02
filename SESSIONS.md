@@ -4,6 +4,62 @@
 
 ---
 
+## 2026-12-02 — Session 44: Port of Subs Merge and Re-ingest of Five Projects
+
+Owner-approved. Pre-change backup:
+`/opt/bizstack/backups/bid_merge_reingest_20261202_pre.sql` (11 MB;
+`bid_opportunities`, `bid_source_emails`, `comms_logs`).
+
+### Merge #18617 into #18424
+
+- Captured the manual row: reference `B26-0281`, owner
+  "Loberg Construction - Cathi Boldwyn", trade "Drywall & Framing",
+  due 2027-01-25, no contact fields.
+- Deleted `bid_autopilot_log` row 15 (it had no FK, so it would have been
+  orphaned) and the duplicate `bid_opportunities` row 18617.
+- Updated 18424: `reference = B26-0281`, `contact_name = Cathi Boldwyn`.
+  `owner` stays "Loberg Construction"; `owner_of_record` stays
+  "NATIONS PARCEL LLC".
+- Not carried across because the approval named reference + contact only:
+  18617's trade, due date and location. 18424 keeps its own due date
+  (2026-12-10, from the invitation) and its full street address.
+
+### Re-ingested five swallowed projects from `comms_logs`
+
+Each was run through `inbound_email.ingest_bid_email` with the original
+sender, message id, account/folder and body. All five produced a **new,
+distinct** row with a synthetic stable key, one source-email link, clean
+notes, and the inviting GC read from the prose:
+
+| New id | Project | GC (owner) | Reference | Due | Link |
+|---|---|---|---|---|---|
+| 18620 | ODU Jim Jarrett Golf Facilities Renovation: Doors | Centennial Contractors Enterprises, Inc | `email:buildingconnected.com:b6bdae7c…` | 2026-12-14 | 1 |
+| 18621 | The Learning Experience – Chesapeake, VA | Construction One Inc | `email:buildingconnected.com:6027aa0a…` | — | 1 |
+| 18622 | NVA #1103 – Strawbridge Animal Care – Virginia Beach, VA: Windows | Weekes Construction | `email:buildingconnected.com:f7a4ad26…` | 2026-12-28 | 1 |
+| 18623 | ULTA #2131 – Norfolk, VA | Rectenwald Brothers Construction, Inc | `email:buildingconnected.com:2e82eb25…` | — | 1 |
+| 18624 | Cavender's Boot City – Chesapeake, VA | Horizon Retail Construction | `email:buildingconnected.com:8c6d9048…` | — | 1 |
+
+Two source subjects were truncated in the mail header
+(`…Renovation Pr...`, `…Animal Care - Virgini...`), so the names for 18620
+and 18622 were taken from the full RFP title printed in the body.
+
+### Verification
+
+- Exactly one row per project: ODU, Learning Experience, Strawbridge, ULTA,
+  Cavender's and Port of Subs all count 1.
+- Bid 18617 no longer exists.
+- 5/5 new source-email links resolve to a body in `comms_logs`.
+- Notes: 849 non-empty rows scanned, **0** still need sanitising.
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+
+### Follow-up
+
+`B26-0281` does not appear in the Port of Subs email body, so a future
+invitation for that project will parse with a synthetic `email:` reference and
+will not match 18424's `B26-0281` key. If duplicate invites start appearing,
+the fix is to match on sender + normalised project name in `ingest_bid_email`
+before insert, not to change the stored reference back.
+
 ## 2026-12-02 — Session 43: Approved Production Cleanup of Bid #18424 and Notes
 
 Owner-approved production data change. A pre-change backup exists at
