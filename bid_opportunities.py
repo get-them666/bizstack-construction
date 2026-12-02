@@ -19,6 +19,8 @@ import os
 import re
 from datetime import date, datetime, timedelta, timezone
 
+import bid_notes
+
 # Bid lifecycle. `drafting` -> `sent` -> `shortlist` -> `won` / `lost` / `withdrawn`.
 STATUSES = [
     "new",
@@ -183,6 +185,9 @@ def _upsert(conn, rows: list[dict], company: str = "construction",
         for k in ("name", "owner", "contact_name", "contact_email",
                   "contact_phone", "reference", "trade", "location", "notes"):
             vals[k] = str(vals.get(k) or "").strip()
+        # Imported email bodies carry URL-encoded zero-width padding. Strip it
+        # at the write boundary so it never reaches the card or the PDF.
+        vals["notes"] = bid_notes.sanitize(vals.get("notes"))
 
         # A pull must not blank a field it simply did not return. Only overwrite
         # with a non-empty value; that keeps partial feeds from erasing notes
@@ -426,6 +431,7 @@ def ensure_schema(conn, force: bool = False) -> None:
                 id SERIAL PRIMARY KEY,
                 name VARCHAR(255) NOT NULL,
                 owner VARCHAR(255),
+                owner_of_record VARCHAR(255),
                 contact_name VARCHAR(255),
                 contact_email VARCHAR(255),
                 contact_phone VARCHAR(50),
@@ -470,6 +476,10 @@ def ensure_schema(conn, force: bool = False) -> None:
         # ADDs only. Nothing is referenced by a CREATE in this module, so there is
         # no ordering constraint to violate the way the startup block has one.
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS owner VARCHAR(255);")
+        # The county assessor names the property owner, which is often not the
+        # GC that invited the bid. Keeping it in its own column means a parcel
+        # lookup can record what it found without replacing the GC.
+        cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS owner_of_record VARCHAR(255);")
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS contact_name VARCHAR(255);")
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS contact_email VARCHAR(255);")
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS contact_phone VARCHAR(50);")

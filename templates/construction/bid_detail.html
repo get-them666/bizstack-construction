@@ -86,7 +86,7 @@
   {% endif %}
   {% if contractor_sent %}
   <div class="mb-6 rounded-xl bg-violet-50 border border-violet-200 px-4 py-3 text-sm text-violet-800">
-    ✉️ Bid package + signing link sent to <b>{{ contractor_sent }}</b> — SOW, itemized pricing, contract, and a private click-and-sign link.
+    <svg class="inline-block h-4 w-4 -mt-0.5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>Bid package + signing link sent to <b>{{ contractor_sent }}</b> — SOW, itemized pricing, contract, and a private click-and-sign link.
   </div>
   {% endif %}
   {% if error %}
@@ -122,6 +122,9 @@
         <h2 class="text-sm font-bold uppercase tracking-wide text-slate-500 mb-3">Details</h2>
         <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
           <div><dt class="text-slate-500">GC / owner</dt><dd class="font-semibold text-slate-800">{{ b.owner or '—' }}</dd></div>
+          {% if b.owner_of_record and b.owner_of_record != b.owner %}
+          <div><dt class="text-slate-500">Owner of record</dt><dd class="font-semibold text-slate-800">{{ b.owner_of_record }}</dd></div>
+          {% endif %}
           <div><dt class="text-slate-500">Location</dt><dd class="font-semibold text-slate-800">{{ b.location or '—' }}</dd></div>
           <div><dt class="text-slate-500">Bid due</dt><dd class="font-semibold text-slate-800">{{ b.due_date or '—' }}</dd></div>
           <div><dt class="text-slate-500">Bid amount</dt><dd class="font-semibold text-slate-800">{{ "${:,.0f}".format(b.bid_amount) if b.bid_amount else "—" }}</dd></div>
@@ -272,7 +275,7 @@
         <div class="space-y-1">{{ b.notes | bid_notes | safe }}</div>
         <details class="mt-4">
           <summary class="cursor-pointer text-[11px] font-semibold text-slate-400 hover:text-slate-600">Raw email text</summary>
-          <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-3 text-[11px] leading-5 text-slate-500">{{ b.notes }}</pre>
+          <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-3 text-[11px] leading-5 text-slate-500">{{ b.notes | bid_notes_text }}</pre>
         </details>
       </section>
       {% endif %}
@@ -778,12 +781,12 @@
           {% if contract_doc %}
           <a href="{{ contract_doc.url or ('/media/' ~ contract_doc.key) }}" target="_blank" rel="noopener" title="{{ contract_doc.filename }}"
              class="block text-center text-xs font-semibold px-3 py-2.5 bg-emerald-900 text-emerald-200 rounded-lg hover:bg-emerald-800 border border-emerald-700">
-            ✍️ Contract <span class="block text-[10px] font-normal opacity-80 truncate">{{ contract_doc.filename }}</span>
+            <svg class="inline-block h-4 w-4 -mt-0.5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Contract <span class="block text-[10px] font-normal opacity-80 truncate">{{ contract_doc.filename }}</span>
           </a>
           {% else %}
           <a href="/bids/{{ b.id }}/contract.pdf?v={{ b.id }}-{{ saved_revision or 0 }}" target="_blank" rel="noopener"
              class="block text-center text-xs font-semibold px-3 py-2.5 bg-slate-900 text-white rounded-lg hover:bg-slate-700">
-            ✍️ Contract
+            <svg class="inline-block h-4 w-4 -mt-0.5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Contract
           </a>
           {% endif %}
         </div>
@@ -833,7 +836,7 @@
         <form method="post" action="/api/bids/{{ b.id }}/send-to-contractor"
               onsubmit="return confirm('Send the bid package + signing link to {{ b.contact_email }}?');">
           <input type="hidden" name="to_email" value="{{ b.contact_email }}">
-          <button class="w-full text-sm font-semibold px-4 py-2.5 bg-violet-600 text-white rounded-lg hover:bg-violet-700">✉️ Send Bid Package to Contractor</button>
+          <button class="w-full text-sm font-semibold px-4 py-2.5 bg-violet-600 text-white rounded-lg hover:bg-violet-700"><svg class="inline-block h-4 w-4 -mt-0.5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>Send Bid Package to Contractor</button>
         </form>
         <p class="text-[11px] text-slate-400 mt-2">Goes to <span class="font-mono">{{ b.contact_email }}</span>. Includes SOW, pricing, contract PDFs, and a private signing link.</p>
         {% else %}
@@ -849,7 +852,7 @@
         <form method="post" action="/api/bids/{{ b.id }}/send-documents"
               onsubmit="return confirm('Send this bid\u2019s document package to {{ pnc_docs_email }}?');">
           <input type="hidden" name="to_email" value="{{ pnc_docs_email }}">
-          <button class="w-full text-sm font-semibold px-4 py-2.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">✉️ Send documents to PNC</button>
+          <button class="w-full text-sm font-semibold px-4 py-2.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"><svg class="inline-block h-4 w-4 -mt-0.5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>Send documents to PNC</button>
         </form>
         <p class="text-[11px] text-slate-400 mt-2">Goes to <span class="font-mono">{{ pnc_docs_email }}</span>. Change it under <a href="/settings#banking" class="underline">Settings → Banking</a>.</p>
         {% else %}
@@ -1277,7 +1280,7 @@
               <span class="text-[10px] text-emerald-600 font-bold">Active</span>
               {% else %}
               <a href="/bids/{{ b.id }}/contract.pdf?v={{ b.id }}-{{ saved_revision or 0 }}" target="_blank" rel="noopener"
-                 class="text-xs font-semibold text-slate-700 hover:underline block">✍️ Auto-generated Contract</a>
+                 class="text-xs font-semibold text-slate-700 hover:underline block"><svg class="inline-block h-4 w-4 -mt-0.5 mr-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Auto-generated Contract</a>
               <span class="text-[10px] text-slate-400">No upload — using template</span>
               {% endif %}
               {% if contract_old %}

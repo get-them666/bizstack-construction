@@ -613,6 +613,21 @@ _STRONG = {"due date", "due", "bid due", "deadline", "amount", "bid amount",
 
 _HAS_VALUE = re.compile(r"^\s*[\d$€£]")          # starts with a digit or currency
 
+# BuildingConnected invitations name the GC in prose rather than a field:
+#   "Cathi Boldwyn from Loberg Construction has invited you to bid on ..."
+# That company is the GC — it is who the bid is submitted to. Falling back to
+# the parcel owner of the job address is a different party entirely.
+_INVITE_GC = re.compile(
+    r"(?is)\bfrom\s+(.{2,120}?)\s+(?:has|have)\s+invited\s+you\s+to\s+bid\b")
+
+
+def _inviting_gc(text: str) -> str:
+    """The company that sent the invitation, or "" when the prose has none."""
+    match = _INVITE_GC.search(text or "")
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1)).strip(" .,-")[:255]
+
 
 def _label_value(line: str, with_offset: bool = False):
     """Return (key, value) for a "Label: value" line, else (None, None).
@@ -795,6 +810,12 @@ def parse_pasted(text: str, date_format: str = "") -> tuple[list[dict], str]:
                     row["reference"] = m.group(1)
         if extra and row.get("notes") is not None:
             row["notes"] = ((row.get("notes") or "") + "\n" + extra)[:4000]
+        # The invitation prose names the GC. Prefer it over anything a later
+        # parcel lookup might attach to the same card.
+        if not row.get("owner"):
+            gc = _inviting_gc(extra) or _inviting_gc(text)
+            if gc:
+                row["owner"] = gc
         rows.append(row)
     return _finalize(rows, f"{len(records)} record(s) read as text.")
 

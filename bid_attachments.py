@@ -298,6 +298,11 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").lower()).strip()
 
 
+# Aggregators email alerts, not solicitations: a digest carries links out, not
+# the drawings, and it must never be picked as another board item's source.
+_DIGEST_DOMAINS = ("bidprime.com", "constructionjournal.com")
+
+
 def _detect_source(db, bid_id: int, company: str) -> int:
     """Find the email a pre-existing bid came from, by sender or subject.
 
@@ -329,6 +334,8 @@ def _detect_source(db, bid_id: int, company: str) -> int:
         sender = (parseaddr(head.get("from") or "")[1] or "").lower()
         if not sender or sender == me:
             continue
+        if sender.rsplit("@", 1)[-1] in _DIGEST_DOMAINS:
+            continue
         subject = _norm(head.get("subject"))
         score = 0
         if contact and sender == contact:
@@ -339,7 +346,8 @@ def _detect_source(db, bid_id: int, company: str) -> int:
             score += 1
         if score > best_score:
             best, best_score = head, score
-    if not best:
+    # A shared word in a name is not identity. Contact or reference only.
+    if not best or best_score < 2:
         return 0
     try:
         bid_opportunities.remember_source_email(

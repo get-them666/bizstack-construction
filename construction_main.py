@@ -536,6 +536,9 @@ def _notify_owner_quote_bg(**kwargs) -> None:
 
 templates.env.filters["money"] = _money
 templates.env.filters["bid_notes"] = bid_notes.format_notes
+# Plain-text twin of bid_notes for the raw view: same decode/strip pass, no
+# added markup, so the "Raw email text" panel cannot show encoded padding.
+templates.env.filters["bid_notes_text"] = bid_notes.sanitize
 
 
 
@@ -7685,8 +7688,10 @@ async def api_bid_owner_save(bid_id: int, request: Request,
                              db=Depends(get_db)):
     """Save the looked-up owner of record onto the bid so it shows on the card.
 
-    Writes to the bid's ``owner`` field, which the details card renders as
-    "GC / owner". Idempotent: re-saving just overwrites with the latest lookup.
+    Writes the assessor's owner to ``owner_of_record``. The ``owner`` column is
+    the GC / inviting contractor and is only filled when it is still empty: a
+    parcel record names the property owner, which is a different party and must
+    never replace the GC who sent the invitation.
     """
     require_admin(request)
     name = (contact_name or "").strip()
@@ -7695,9 +7700,12 @@ async def api_bid_owner_save(bid_id: int, request: Request,
     with db.cursor() as cur:
         cur.execute("""
             UPDATE bid_opportunities
-               SET owner = %s, updated_at = now()
+               SET owner_of_record = %s,
+                   owner = CASE WHEN owner IS NULL OR BTRIM(owner) = ''
+                                THEN %s ELSE owner END,
+                   updated_at = now()
              WHERE id = %s AND company = %s
-        """, (name, bid_id, _BID_COMPANY))
+        """, (name, name, bid_id, _BID_COMPANY))
         ok = cur.rowcount > 0
     db.commit()
     if not ok:
