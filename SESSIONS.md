@@ -4,6 +4,107 @@
 
 ---
 
+## 2026-12-02 — Session 42: Solicitation Email Cross-Linking, Notes Encoding, GC vs Owner
+
+Investigated without live sends and without editing production rows. All
+production reads were read-only.
+
+### Reported symptoms (bid #18424)
+
+1. Notes showed encoded zero-width padding.
+2. A BidPrime digest ("Bay Doors Replacement…") was attached to a
+   BuildingConnected Port of Subs invite, and 113 source emails from unrelated
+   projects were linked to the same bid.
+3. The GC field held the parcel owner (`NATIONS PARCEL LLC`) instead of the
+   inviting GC.
+
+### Root causes
+
+**Identity, not one bad email.** `bid_opportunities` dedupes on
+`(company, COALESCE(reference,''), COALESCE(trade,''))`. A BuildingConnected
+invite carries neither a reference nor a trade, so **every** invite shared the
+`('','')` key. `_upsert` updated whichever row was created first, renaming it
+per email. Production confirms the spread: 18424 held Port of Subs, Chase Bank,
+ODU, Best Buy, ULTA, Strawbridge and Learning Experience mail, and 113
+`bid_source_emails` rows.
+
+**Notes went to the wrong bid twice over.** `ingest_bid_email` appended the
+"--- from email … ---" marker to `ORDER BY id DESC LIMIT created` — the newest N
+bids, not the bids the email produced. The digest body itself was written by
+`_upsert` through the shared `('','')` key.
+
+**Zero-width padding.** `bid_notes._clean` never decoded percent escapes or
+removed invisible characters. Production notes held literal U+200C/U+200B/U+200D/
+U+200E/U+200F/U+FEFF runs; an encoded `%E2%80%8C…` variant is handled by the same
+pass.
+
+**GC overwritten by the parcel lookup.** `/api/bids/{id}/owner/save` wrote the
+assessor's owner into `owner`, the column the card labels "GC / owner", with no
+guard.
+
+### Fixes
+
+- `inbound_email.ingest_bid_email` gives a row with no reference a stable key:
+  `email:<sender domain>:<sha1(normalised project name)[:16]>`. One project keeps
+  one row; a digest cannot match an invite.
+- The note marker is appended with `id = ANY(ids)` from the upsert result, not by
+  id order, and `strpos` prevents duplicate markers on re-poll.
+- `bid_notes.sanitize()` decodes percent escapes (only when present), strips
+  zero-width/bidi/BOM/soft-hyphen characters, removes C0/C1 controls and
+  collapses the whitespace holes. Applied in `bid_opportunities._upsert`, in
+  email ingest, in `format_notes`, and in the raw view through a new
+  `bid_notes_text` filter.
+- `bid_sources.parse_pasted` reads the inviting GC from
+  "X from <company> has invited you to bid" and sets `owner`.
+- New additive column `bid_opportunities.owner_of_record`. The parcel endpoint
+  writes it and only fills `owner` when empty; the card shows "Owner of record"
+  separately.
+- `bid_attachments._detect_source` skips aggregator domains
+  (`bidprime.com`, `constructionjournal.com`) and requires contact or reference
+  (score ≥ 2), so a shared name no longer claims an email.
+- The Contract and PNC buttons now use inline SVG instead of U+270D/U+2709 with
+  U+FE0F, so no variation selector can be URL-encoded as `%EF%B8%8F`.
+
+Note on #3: the repo source was already valid UTF-8 (`✍️`, `✉️` and no `%EF%B8%8F`
+anywhere in app source), so the encoded form was not coming from a template
+literal. The SVG replacement removes the variation selector entirely rather than
+arguing about the transport.
+
+### Boot migration anomaly
+
+`owner_of_record` was **absent** after the first deploy of `e7608be`, although
+the image contained its `ALTER`, `ensure_schema` adds it on a scratch database in
+one call, and the startup log said `🎯 bid_opportunities ready` with no error.
+The boot call was therefore being skipped by the `_SCHEMA_READY` guard added in
+Session 41. The column was applied with `force=True` from a one-off process, and
+boot now calls `bid_opportunities.ensure_schema(conn, force=True)` and
+`bid_costing.ensure_accounting_schema(conn, force=True)`. Request paths keep the
+guard — that is what fixed the 2026-12-02 freeze — but a deploy can no longer be
+told its new columns were already handled.
+
+### Deploy
+
+- Commits: `e7608be` (ingest/notes/GC/UI fixes), `06f0129` (force boot
+  migration).
+- Full gate: **1408 passed, 40 skipped, 0 failed**; pyflakes 0 blocking; brand
+  check clean.
+- Production fast-forwarded to `06f0129`, `bizstack-construction-1` rebuilt and
+  recreated.
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+- `owner_of_record` exists; production tree clean; container running with 0
+  restarts.
+- Read-only check on 18424: rendered notes contain no `%E2%80` and no invisible
+  characters.
+
+### Remaining (needs owner approval — production data)
+
+1. Bid 18424 still has `owner = NATIONS PARCEL LLC` and no `owner_of_record`.
+   The solicitation names **Loberg Construction** as the inviting GC.
+2. Bid 18424 still carries 113 `bid_source_emails` rows from unrelated projects.
+   A cleanup would delete the spurious links and keep the Port of Subs message.
+3. Existing corrupted notes are sanitised at render time; the stored text still
+   contains the old invisible run. A one-off rewrite is optional.
+
 ## 2026-12-02 — Session 41: Site Outage — Lock Pile-Up Froze the Event Loop
 
 `construction.bizstackperks.com` stopped answering at roughly **07:16 UTC**
