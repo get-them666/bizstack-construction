@@ -126,7 +126,8 @@
           <div><dt class="text-slate-500">Owner of record</dt><dd class="font-semibold text-slate-800">{{ b.owner_of_record }}</dd></div>
           {% endif %}
           <div><dt class="text-slate-500">Location</dt><dd class="font-semibold text-slate-800">{{ b.location or '—' }}</dd></div>
-          <div><dt class="text-slate-500">Bid due</dt><dd class="font-semibold text-slate-800">{{ b.due_date or '—' }}</dd></div>
+          {% set due = b | bid_due %}
+          <div><dt class="text-slate-500">Bid due</dt><dd class="font-semibold {% if due.state == 'overdue' %}text-red-600{% elif due.state == 'submitted' %}text-blue-700{% else %}text-slate-800{% endif %}">{{ due.label }}</dd></div>
           <div><dt class="text-slate-500">Bid amount</dt><dd class="font-semibold text-slate-800">{{ "${:,.0f}".format(b.bid_amount) if b.bid_amount else "—" }}</dd></div>
           {% if b.contract_value %}
           <div><dt class="text-slate-500">Contract value</dt><dd class="font-semibold text-emerald-700">{{ "${:,.0f}".format(b.contract_value) }}</dd></div>

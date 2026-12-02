@@ -32,6 +32,45 @@ STATUSES = [
     "withdrawn",
 ]
 
+# Submitted means the package is with the GC. Its due date has passed from our
+# side; the wait is theirs, so it is not "overdue".
+SUBMITTED_STATUSES = ("sent", "shortlist")
+UNSUBMITTED_STATUSES = ("new", "drafting")
+TERMINAL_STATUSES = ("won", "lost", "withdrawn")
+
+
+def due_state(status, due_date, today=None) -> dict:
+    """One answer to "what does the due date mean for this bid?".
+
+    `overdue` is reserved for work we never submitted. A sent or shortlist bid
+    whose date has passed is waiting on the GC, not late, and a closed bid is
+    history. Templates render this instead of recomputing days themselves, so
+    the board and the card can never disagree.
+    """
+    if not due_date:
+        return {"state": "none", "label": "no due date", "days": None}
+    today = today or date.today()
+    days = (due_date - today).days
+    stamp = due_date.strftime("%b %d")
+    if status in TERMINAL_STATUSES:
+        return {"state": "closed", "label": stamp, "days": days}
+    if status in SUBMITTED_STATUSES:
+        return {"state": "submitted", "label": f"Submitted · due {stamp}", "days": days}
+    if status in UNSUBMITTED_STATUSES and days < 0:
+        return {"state": "overdue", "label": f"{stamp} · overdue", "days": days}
+    if 0 <= days <= 10:
+        left = "1d left" if days == 1 else f"{days}d left"
+        return {"state": "urgent", "label": f"{stamp} · {left}", "days": days}
+    return {"state": "normal", "label": stamp, "days": days}
+
+
+def expiry_grace_days(default: int = 1) -> int:
+    raw = (os.getenv("BID_EXPIRY_GRACE_DAYS") or "").strip()
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return default
+
 # Which role we are playing. Determines bonding, risk, and who holds the RFI.
 ROLES = ["prime", "sub"]
 
@@ -445,6 +484,8 @@ def ensure_schema(conn, force: bool = False) -> None:
                 notes TEXT,
                 source VARCHAR(40) DEFAULT 'manual',
                 company VARCHAR(40) DEFAULT 'construction',
+                archived_at TIMESTAMP WITH TIME ZONE,
+                archive_reason VARCHAR(40),
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             )
@@ -480,6 +521,10 @@ def ensure_schema(conn, force: bool = False) -> None:
         # GC that invited the bid. Keeping it in its own column means a parcel
         # lookup can record what it found without replacing the GC.
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS owner_of_record VARCHAR(255);")
+        # Archiving keeps an expired, never-submitted solicitation out of the
+        # active board without deleting it. Reversible: clear archived_at.
+        cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITH TIME ZONE;")
+        cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS archive_reason VARCHAR(40);")
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS contact_name VARCHAR(255);")
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS contact_email VARCHAR(255);")
         cur.execute("ALTER TABLE bid_opportunities ADD COLUMN IF NOT EXISTS contact_phone VARCHAR(50);")
@@ -617,7 +662,9 @@ def _db_url() -> str:
 
 
 def list_bids(conn, company: str = "construction", status: str = "", include_permits: bool = False,
-              limit: int | None = None, offset: int = 0) -> list[dict]:
+              limit: int | None = None, offset: int = 0,
+              include_archived: bool = False,
+              exclude_terminal: bool = False) -> list[dict]:
     """Bids for one company, soonest due first.
 
     `limit`/`offset` default to "no limit" so the JSON API keeps returning the
@@ -626,11 +673,20 @@ def list_bids(conn, company: str = "construction", status: str = "", include_per
     roughly a thousand page views would have consumed a whole month of hosting
     bandwidth. The card board does not need 995 rows to be useful; it needs the
     next 200 and a way to ask for more.
+
+    Archived rows are excluded unless `include_archived` is set. They are still
+    on disk, so nothing is lost; the board just stops showing work that can no
+    longer be submitted.
     """
     sql = ["SELECT * FROM bid_opportunities WHERE company = %s"]
     params: list = [company]
     if not include_permits:
         sql.append("AND COALESCE(kind,'solicitation') <> 'permit'")
+    if not include_archived:
+        sql.append("AND archived_at IS NULL")
+    if exclude_terminal:
+        sql.append("AND status <> ALL(%s)")
+        params.append(list(TERMINAL_STATUSES))
     if status:
         sql.append("AND status = %s")
         params.append(status)
@@ -644,13 +700,19 @@ def list_bids(conn, company: str = "construction", status: str = "", include_per
 
 
 def count_bids(conn, company: str = "construction", status: str = "",
-               include_permits: bool = False) -> int:
+               include_permits: bool = False, include_archived: bool = False,
+               exclude_terminal: bool = False) -> int:
     """Total matching rows, so the board can say "showing 200 of 995" instead of
     silently looking like the missing ones were deleted."""
     sql = ["SELECT COUNT(*) AS n FROM bid_opportunities WHERE company = %s"]
     params: list = [company]
     if not include_permits:
         sql.append("AND COALESCE(kind,'solicitation') <> 'permit'")
+    if not include_archived:
+        sql.append("AND archived_at IS NULL")
+    if exclude_terminal:
+        sql.append("AND status <> ALL(%s)")
+        params.append(list(TERMINAL_STATUSES))
     if status:
         sql.append("AND status = %s")
         params.append(status)
@@ -658,6 +720,67 @@ def count_bids(conn, company: str = "construction", status: str = "",
         cur.execute(" ".join(sql), params)
         row = cur.fetchone()
     return int((row or {}).get("n") or 0)
+
+
+def expired_unsubmitted(conn, company: str = "construction",
+                        grace_days: int | None = None) -> list[dict]:
+    """Unbid, past-due rows that should leave the active board.
+
+    Only `new` / `drafting`: once a package is sent the date belongs to the GC,
+    not to us. `grace_days` is measured in whole days; 1 means a bid due
+    yesterday is expired, one due today is not.
+    """
+    grace = expiry_grace_days() if grace_days is None else max(0, int(grace_days))
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT id, name, status, due_date, source
+              FROM bid_opportunities
+             WHERE company = %s
+               AND COALESCE(kind, 'solicitation') <> 'permit'
+               AND status = ANY(%s)
+               AND due_date IS NOT NULL
+               AND due_date <= CURRENT_DATE - %s
+               AND archived_at IS NULL
+             ORDER BY due_date, id
+        """, (company, list(UNSUBMITTED_STATUSES), grace))
+        return cur.fetchall()
+
+
+def archive_expired_unsubmitted(conn, company: str = "construction",
+                                grace_days: int | None = None,
+                                dry_run: bool = False) -> dict:
+    """Archive, never delete, the unbid rows whose date has passed."""
+    rows = expired_unsubmitted(conn, company, grace_days)
+    if dry_run or not rows:
+        return {"count": len(rows), "archived": 0, "rows": rows}
+    ids = [r["id"] for r in rows]
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE bid_opportunities
+               SET archived_at = now(), archive_reason = 'expired_unsubmitted',
+                   updated_at = now()
+             WHERE company = %s AND id = ANY(%s) AND archived_at IS NULL
+        """, (company, ids))
+        archived = cur.rowcount
+    conn.commit()
+    return {"count": len(rows), "archived": archived, "rows": rows}
+
+
+def aging_submitted(conn, company: str = "construction", days: int = 7) -> list[dict]:
+    """Bids we submitted, past due by `days` or more, with no outcome yet."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT *
+              FROM bid_opportunities
+             WHERE company = %s
+               AND COALESCE(kind, 'solicitation') <> 'permit'
+               AND status = ANY(%s)
+               AND due_date IS NOT NULL
+               AND due_date <= CURRENT_DATE - %s
+               AND archived_at IS NULL
+             ORDER BY due_date, id
+        """, (company, list(SUBMITTED_STATUSES), max(0, int(days))))
+        return cur.fetchall()
 
 
 def get_bid(conn, bid_id: int, company: str = "construction") -> dict | None:
@@ -743,12 +866,15 @@ def delete_bid(conn, bid_id: int, company: str = "construction") -> bool:
     return ok
 
 
-def stats(conn, company: str = "construction", include_permits: bool = False) -> dict:
+def stats(conn, company: str = "construction", include_permits: bool = False,
+          include_archived: bool = False) -> dict:
     """Priced value by status. Counts only -- no contact data leaves this module."""
     sql = ["SELECT status, COUNT(*) AS n, COALESCE(SUM(bid_amount), 0) AS total FROM bid_opportunities WHERE company = %s"]
     params = [company]
     if not include_permits:
         sql.append("AND COALESCE(kind,'solicitation') <> 'permit'")
+    if not include_archived:
+        sql.append("AND archived_at IS NULL")
     sql.append("GROUP BY status")
     with conn.cursor() as cur:
         cur.execute(" ".join(sql), params)

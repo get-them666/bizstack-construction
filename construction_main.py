@@ -95,6 +95,9 @@ import ledger_bridge
 import funding_referrals
 import bid_opportunities
 import bid_sources
+import bid_housekeeping
+import bid_outcome_detect
+import bid_followup
 from signalwire_service import SignalWireService, e164 as _e164_number
 import vapi_service
 import zoho_sync
@@ -539,6 +542,14 @@ templates.env.filters["bid_notes"] = bid_notes.format_notes
 # Plain-text twin of bid_notes for the raw view: same decode/strip pass, no
 # added markup, so the "Raw email text" panel cannot show encoded padding.
 templates.env.filters["bid_notes_text"] = bid_notes.sanitize
+
+
+def _bid_due_filter(bid) -> dict:
+    """One due-date answer for both the board and the card."""
+    return bid_opportunities.due_state(bid.get("status"), bid.get("due_date"))
+
+
+templates.env.filters["bid_due"] = _bid_due_filter
 
 
 
@@ -1394,6 +1405,14 @@ async def lifecycle(app: FastAPI):
         bid_autopilot.start()
     except Exception as exc:
         print(f"[bid-autopilot] could not start: {exc}", flush=True)
+
+    # Bid housekeeping: archive unbid work whose date has passed and record one
+    # reminder per aging submitted bid. BID_EXPIRY_AUTO gates the writes so a
+    # deploy cannot rewrite the board before the owner has approved it.
+    try:
+        bid_housekeeping.start()
+    except Exception as exc:
+        print(f"[bid-housekeeping] could not start: {exc}", flush=True)
 
     try:
         yield
@@ -14076,6 +14095,102 @@ async def bid_set_amount(bid_id: int, request: Request, amount: str = Form(...),
     return RedirectResponse(url=back, status_code=status.HTTP_303_SEE_OTHER)
 
 
+@app.post("/api/bids/{bid_id}/outcome-signal")
+async def bid_outcome_signal(bid_id: int, request: Request,
+                             signal: str = Form(...),
+                             reason: str = Form(""),
+                             db=Depends(get_db)):
+    """Apply or dismiss a detected won/lost outcome.
+
+    The detector never changes a status by itself. This is the one-click
+    confirmation behind the banner on the card, and the quick Won/Lost buttons.
+    """
+    require_admin(request)
+    back = request.headers.get("referer") or "/bids"
+    if signal == "dismiss":
+        bid_outcome_detect.dismiss(db, bid_id, _BID_COMPANY)
+        return RedirectResponse(url=back, status_code=status.HTTP_303_SEE_OTHER)
+    if signal not in ("won", "lost"):
+        raise HTTPException(status_code=400, detail="signal must be won, lost or dismiss")
+    try:
+        if not bid_opportunities.set_status(db, bid_id, signal, _BID_COMPANY):
+            raise HTTPException(status_code=404, detail="Bid not found")
+        bid_costing.set_outcome(db, bid_id, signal, _BID_COMPANY,
+                                lost_reason=reason if signal == "lost" else "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    bid_outcome_detect.dismiss(db, bid_id, _BID_COMPANY)
+    return RedirectResponse(url=back, status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/api/bids/{bid_id}/request-status")
+async def bid_request_status(bid_id: int, request: Request,
+                             to_email: str = Form(""),
+                             subject: str = Form(""),
+                             body: str = Form(""),
+                             db=Depends(get_db)):
+    """Send the owner's status check-in to the GC on a quiet submitted bid.
+
+    Nothing is generated behind the owner's back: the card shows the draft, the
+    owner can edit it, and the send is explicit. Suppression is checked first
+    and fails closed, exactly like the other outbound paths.
+    """
+    require_admin(request)
+    bid = bid_opportunities.get_bid(db, bid_id, _BID_COMPANY)
+    if not bid:
+        raise HTTPException(status_code=404, detail="Bid not found")
+
+    def back(msg_key: str, message: str):
+        return RedirectResponse(
+            url=f"/bids?{msg_key}=" + urllib.parse.quote(message[:300]),
+            status_code=status.HTTP_303_SEE_OTHER)
+
+    recipient = (to_email or bid.get("contact_email") or "").strip()
+    if not recipient or "@" not in recipient or " " in recipient:
+        return back("error", "Add a GC email before requesting a status update.")
+    if auto_reply.is_no_reply(recipient):
+        return back("error", "That is a no-reply address; it cannot receive a check-in.")
+    allowed, why = auto_reply._suppression_gate(db, "email", recipient)
+    if not allowed:
+        return back("error", f"Suppressed: {why}")
+
+    draft = bid_followup.draft(dict(bid), company())
+    subject = (subject or draft["subject"]).strip()[:200]
+    message = (body or draft["body"]).strip()[:8000]
+    if not message:
+        return back("error", "The check-in is empty.")
+
+    try:
+        cfg = documents_service.smtp_config_from_env()
+        delivered = await documents_service.send_email(cfg, recipient, subject, message)
+        if delivered is not True:
+            raise RuntimeError("the mail transport did not accept the message")
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return back("error", f"Could not send the status request: {str(exc)[:160]}")
+
+    try:
+        with db.cursor() as cur:
+            cur.execute(
+                "INSERT INTO comms_logs (direction, channel, sender, recipient, message_body, lead_id) "
+                "VALUES ('outbound', 'email', %s, %s, %s, NULL);",
+                (cfg.get("SMTP_FROM") or "", recipient, f"{subject}\n\n{message}"[:8000]))
+        db.commit()
+    except Exception:
+        db.rollback()
+    try:
+        import bid_autopilot
+        bid_autopilot.ensure_schema(db)
+        with db.cursor() as cur:
+            cur.execute("INSERT INTO bid_autopilot_log (bid_id, kind, ok, note) "
+                        "VALUES (%s, 'status_request', TRUE, %s)",
+                        (bid_id, f"sent to {recipient}"))
+        db.commit()
+    except Exception:
+        db.rollback()
+    return back("status_requested", "Status update sent.")
+
+
 @app.post("/api/bids/{bid_id}/details")
 async def bid_details_update(bid_id: int, request: Request,
                              name: str = Form(""), location: str = Form(""),
@@ -15133,6 +15248,10 @@ async def bid_pull(request: Request, source: str = Form("json_feed"), db=Depends
     bid_opportunities.finish_pull(
         db, run_id, fetched=len(rows), created=result["created"],
         updated=result["updated"], ok=True, error=detail)
+    try:
+        bid_housekeeping.run_once(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("bid housekeeping after pull skipped: %s", exc)
     return JSONResponse(content={"ok": True, "source": source, **result})
 
 
@@ -15170,6 +15289,10 @@ async def bid_ingest(request: Request, text: str = Form(""), db=Depends(get_db))
     detail = None if not result["errors"] else f"{len(result['errors'])} rejected."
     bid_opportunities.finish_pull(db, run_id, fetched=len(rows), created=result["created"],
                                   updated=result["updated"], ok=True, error=detail)
+    try:
+        bid_housekeeping.run_once(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("bid housekeeping after ingest skipped: %s", exc)
     return JSONResponse(content={"ok": True, "note": note, **result})
 
 
@@ -15191,9 +15314,35 @@ async def bids_page(request: Request, status: str = "", page: int = 1, db=Depend
     # anyone scrolls before filtering by status.
     page_size = 200
     page = max(1, int(page or 1))
-    total = bid_opportunities.count_bids(db, _BID_COMPANY, status)
+    archived = (request.query_params.get("archived") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+    # Retire work that can no longer be bid. Gated by BID_EXPIRY_AUTO so a
+    # deploy cannot rewrite the board before the owner has approved it.
+    try:
+        bid_housekeeping.run_once(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("bid housekeeping skipped: %s", exc)
+
+    total = bid_opportunities.count_bids(db, _BID_COMPANY, status,
+                                         include_archived=archived,
+                                         exclude_terminal=not status and not archived)
     rows = bid_opportunities.list_bids(db, _BID_COMPANY, status,
-                                       limit=page_size, offset=(page - 1) * page_size)
+                                       limit=page_size, offset=(page - 1) * page_size,
+                                       include_archived=archived,
+                                       exclude_terminal=not status and not archived)
+    archived_count = (bid_opportunities.count_bids(db, _BID_COMPANY, "", include_archived=True)
+                      - bid_opportunities.count_bids(db, _BID_COMPANY, ""))
+    # Only submitted work that has gone quiet needs a chase.
+    aging = [] if archived else bid_opportunities.aging_submitted(
+        db, _BID_COMPANY, bid_housekeeping.reminder_days())
+    outcome_signals = bid_outcome_detect.latest_for_bids(
+        db, _BID_COMPANY, [b["id"] for b in aging])
+    followup_drafts = {
+        b["id"]: bid_followup.draft(dict(b), company())
+        for b in aging
+        if b.get("contact_email") and not outcome_signals.get(b["id"])
+    }
     pulls = bid_opportunities.recent_pulls(db, _BID_COMPANY, 6)
     # "New" means first seen in the most recent pull. No pulls yet means nothing
     # is new, which is right: a hand-entered bid did not arrive from a source.
@@ -15222,6 +15371,12 @@ async def bids_page(request: Request, status: str = "", page: int = 1, db=Depend
             "sources": bid_sources.source_status(),
             "pulls": pulls,
             "pulls_since": pulls_since,
+            "archived": archived,
+            "archived_count": archived_count,
+            "aging": aging,
+            "outcome_signals": outcome_signals,
+            "followup_drafts": followup_drafts,
+            "reminder_days": bid_housekeeping.reminder_days(),
             # BuildingConnected is the source that matters: configured means the
             # APS app vars exist; connected means the owner has completed the
             # Autodesk sign-in and a token is stored for them.

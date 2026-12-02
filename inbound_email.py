@@ -201,6 +201,16 @@ def _ingest(db, company_key, msgs, mailbox_from):
             # can fail on a deadlock or a bad row; rolling that back must not
             # also lose the email itself.
             db.commit()
+            # An award/loss reply is recorded as a signal for the owner to
+            # confirm on the card. This never changes a bid's status by itself.
+            try:
+                import bid_outcome_detect
+                bid_outcome_detect.scan_message(
+                    db, company_key, sender, subject, text,
+                    comms_log_id=row["id"])
+            except Exception as _oe:
+                db.rollback()
+                print(f"[inbound-email] outcome scan failed: {_oe}", flush=True)
             if not lead:
                 # Still recorded in comms_logs above, but there is no lead row to
                 # hang the reply note on. Previously this `continue`d and the
