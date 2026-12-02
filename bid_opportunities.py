@@ -46,6 +46,10 @@ _WEBHOOK_FIELDS = {
     "status", "notes", "external_url",
 }
 
+# The DDL below runs once per process. See ensure_schema() for why the guard
+# is load-bearing rather than a micro-optimisation.
+_SCHEMA_READY = False
+
 
 def webhook_secret() -> str:
     """Shared secret for inbound webhooks. Empty means the endpoint refuses everything."""
@@ -405,8 +409,17 @@ def _safe(name: str) -> str:
     return name
 
 
-def ensure_schema(conn) -> None:
-    """Idempotent. Safe to call on every boot."""
+def ensure_schema(conn, force: bool = False) -> None:
+    """Idempotent. Safe on every boot, and a no-op after the first pass.
+
+    Request handlers call this too. Once the DDL has run, repeating the
+    ALTER TABLEs on live traffic takes an ACCESS EXCLUSIVE lock; a single slow
+    read transaction then queues every later query behind it and stalls the
+    whole app, so the guard matters as much as the idempotency.
+    """
+    global _SCHEMA_READY
+    if _SCHEMA_READY and not force:
+        return
     with conn.cursor() as cur:
         cur.execute("""
             CREATE TABLE IF NOT EXISTS bid_opportunities (
@@ -586,6 +599,7 @@ def ensure_schema(conn) -> None:
         """)
         cur.execute("CREATE INDEX IF NOT EXISTS idx_bid_revisions_bid ON bid_revisions(bid_id);")
     conn.commit()
+    _SCHEMA_READY = True
 
 
 def _db_url() -> str:
