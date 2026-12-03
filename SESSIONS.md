@@ -4,6 +4,42 @@
 
 ---
 
+## 2026-12-03 — Session 54: Broom Cleaning Quotes In The First Touch
+
+### What changed (`~/bizstack-hosts`, `5395011`)
+
+- `_auto_quote` passed the raw lead service string to an exact-match price
+  lookup, so "turnover clean" / "house cleaning" returned 0 and the auto-reply
+  went out with **no price**. Added `_broom_service_key()` to map common
+  phrasings onto the catalogue names, plus a published-range fallback
+  ($150–$275, same numbers as the website calculator) with the calculator link.
+- `LEAD_AUTO_SEND` turned on for Broom (`/opt/bizstack/hosts.env`, backed up
+  first). First-touch cleaning replies now send automatically.
+- New `test_broom_auto_quote.py` (7 tests). Full suite: 369 passed, 4 failed —
+  all four are pre-existing `test_vapi_materials.py` failures (missing
+  `main._vapi_catalog_search_plan`), confirmed by re-running with the change
+  stashed.
+- Deployed by rsync to `/opt/bizstack/hosts` and rebuilt `hosts`; site and
+  `/health` return 200.
+
+### Blocker found
+
+- `[GOOGLE OAUTH] Token refresh failed for hello@bizstackperks.com` (401/400)
+  in the Broom container. Outbound uses SMTP and is fine; **inbound Gmail
+  polling is not**, so new lead emails may not be ingested until hello@ is
+  re-authorised.
+
+### Thumbtack
+
+- The signed-in account is **BizStack Hosts** (cleaning + handyman) with one
+  business profile. Signing in with hello@ lands on the same profile; there is
+  no BuildStack Construction profile on any reachable login.
+- Payments: **−$34.68 past due**, card declined (insufficient funds), search
+  paused 37 days. Direct leads still arrive and are billable ($34.68 handyman,
+  $55.68 cleaning).
+- No pro API exists for automated quoting; the partner application is for
+  integration vendors and would not be approved for a single contractor.
+
 ## 2026-12-03 — Session 53: Site Gallery, Yelp Photos, Yelp Ads Staged
 
 ### Website — new Recent work gallery (`a1b07af`)
