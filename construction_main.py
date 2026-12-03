@@ -42,7 +42,7 @@ try:
 except ImportError:  # psycopg_pool is optional; falls back to per-request connections
     ConnectionPool = None
 from fastapi import FastAPI, Request, Form, UploadFile, File, Query, Response, Depends, HTTPException, status, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import aiosmtplib
@@ -98,6 +98,7 @@ import bid_sources
 import bid_housekeeping
 import bid_outcome_detect
 import bid_followup
+import tour_share
 from signalwire_service import SignalWireService, e164 as _e164_number
 import vapi_service
 import zoho_sync
@@ -3797,6 +3798,7 @@ async def robots_txt(request: Request):
         "Disallow: /appearance\n"
         "Disallow: /copilot\n"
         "Disallow: /login\n"
+        "Disallow: /tour/\n"
         "\n"
         f"Sitemap: {base}/sitemap.xml\n"
     )
@@ -3820,6 +3822,50 @@ async def sitemap_xml(request: Request):
         + "</urlset>\n"
     )
     return Response(content=body, media_type="application/xml")
+
+
+# --- Unlisted product tour ----------------------------------------------------
+# One share link for prospects/investors. Nothing links here: no navbar, no
+# footer, no sitemap entry, and robots.txt disallows /tour/. The token is read
+# from the environment and compared in constant time; an unset token disables
+# the route entirely.
+def _tour_token_ok(token: str) -> bool:
+    expected = (os.getenv("TOUR_SHARE_TOKEN") or "").strip()
+    if not expected:
+        return False
+    return secrets.compare_digest((token or "").encode("utf-8"),
+                                  expected.encode("utf-8"))
+
+
+@app.get("/tour/{token}", response_class=HTMLResponse)
+async def tour_page(token: str, request: Request):
+    if not _tour_token_ok(token):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        content = tour_share.render(token)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("tour render failed: %s", exc)
+        raise HTTPException(status_code=404, detail="Not found")
+    response = templates.TemplateResponse(
+        request=request, name="tour.html", context={"tour_html": content})
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    response.headers["Cache-Control"] = "private, max-age=300"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/tour/{token}/images/{filename}")
+async def tour_image(token: str, filename: str):
+    if not _tour_token_ok(token):
+        raise HTTPException(status_code=404, detail="Not found")
+    path = tour_share.image_path(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(
+        path, media_type="image/jpeg",
+        headers={"X-Robots-Tag": "noindex, nofollow",
+                 "Cache-Control": "private, max-age=86400",
+                 "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/marketing", response_class=HTMLResponse)
