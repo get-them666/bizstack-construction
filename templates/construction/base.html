@@ -13,6 +13,34 @@
 
       gtag('config', 'G-744XSDL07S');
     </script>
+    {# Nextdoor conversion pixel. Public marketing pages only: admin, portal,
+       crew and the unlisted tour are excluded so owner/customer activity is
+       not fed into the ad account's audiences. #}
+    {% set _pixel_path = request.url.path if request else '/' %}
+    {% if not (_pixel_path.startswith('/bids') or _pixel_path.startswith('/projects')
+               or _pixel_path.startswith('/portal') or _pixel_path.startswith('/crew')
+               or _pixel_path.startswith('/admin') or _pixel_path.startswith('/settings')
+               or _pixel_path.startswith('/payroll') or _pixel_path.startswith('/books')
+               or _pixel_path.startswith('/monitor') or _pixel_path.startswith('/login')
+               or _pixel_path.startswith('/tour')) %}
+    <!-- Nextdoor Pixel Code -->
+    <script type='text/javascript'>
+      !function(e,n){var t,p;e.ndp||((t=e.ndp=function(){
+      t.handleRequest?t.handleRequest.apply(t,arguments):t.queue.push(arguments)
+      }).queue=[],t.v=1,(p=n.createElement(e="script")).async=!0,
+      p.src="https://ads.nextdoor.com/public/pixel/ndp.js?id=0c51b96e-f8dc-4877-a535-81229061950c",
+      (n=n.getElementsByTagName(e)[0]).parentNode.insertBefore(p,n))
+      }(window,document);
+
+      ndp('init','0c51b96e-f8dc-4877-a535-81229061950c', {});
+      ndp('track','PAGE_VIEW');
+    </script>
+    <noscript>
+      <img height="1" width="1" style="display:none"
+         src="https://flask.nextdoor.com/pixel?pid=0c51b96e-f8dc-4877-a535-81229061950c&ev=PAGE_VIEW&noscript=1"/>
+    </noscript>
+    <!-- End Nextdoor Pixel Code -->
+    {% endif %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}{{ co.name }} | Licensed General Contractor — Hampton Roads, VA{% endblock %}</title>
