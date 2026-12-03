@@ -4,6 +4,38 @@
 
 ---
 
+## 2026-12-03 — Session 52: Nextdoor Gallery Replaced With Real Remodels
+
+The crude “BEFORE/AFTER” composites are gone from the BuildStack Nextdoor page.
+The gallery now uses the owner’s own remodel photos plus the best website
+photos.
+
+### What changed
+
+- Removed all four old gallery attachments.
+- Uploaded and saved **12 photos**: four kitchens, the kitchen before/after
+  pair, three bathrooms, two decks, the high-res website kitchen and the
+  website addition exterior.
+- The page’s cover, bio, phone, website, email and service categories are
+  unchanged.
+
+### Assets
+
+- New source photos: `marketing/nextdoor-2026-12/remodels/` (16 files, 1.2 MB).
+- Cleaned website photos: `gallery-kitchen.jpg`, `gallery-addition.jpg`,
+  `gallery-bath.jpg`, `gallery-deck.jpg`.
+
+### Notes
+
+- One large portrait (kitchen-remodel-2) did not land in the upload batch; the
+  remaining photos uploaded successfully and the gallery is populated.
+- The AI image generator is out of OpenCode credits, so the photos were
+  enhanced locally (label removal, exposure, colour, sharpening) rather than
+  AI-generated.
+- Still open on the page: **Mon–Sat 7:00 AM–8:00 PM hours**, the account-level
+  **“Vance Circle” address** that must be changed or hidden, and **business
+  verification** before the page can post.
+
 ## 2026-12-03 — Session 51: Nextdoor Page Filled Out
 
 The BuildStack Nextdoor page now has the content a prospect needs before they
