@@ -4,6 +4,35 @@
 
 ---
 
+## 2026-12-03 — Session 50: Nextdoor Page Cover Fixed
+
+The BuildStack Nextdoor page cover was a full-width image that Nextdoor
+cropped at both edges, cutting “BuildStack Construction” down to fragments.
+
+### Fix
+
+- Built a **1200 × 544** cover (the page slot's 2.2:1 ratio) from the real
+  kitchen photo: a dark navy brand panel on the left, an indigo divider, and
+  the copy well inside the safe area:
+  - BuildStack Construction
+  - Licensed, bonded & insured
+  - Hampton Roads, VA
+  - Renovations · Additions · Repairs
+  - Free on-site estimate
+- Asset: `marketing/nextdoor-2026-12/buildstack-page-cover.jpg`.
+- Uploaded through the page's **Edit page → Edit cover photo**, saved, and
+  verified after a reload: the page now serves the new 1024 × 464 cover with
+  no edge cropping.
+
+### Still blocked
+
+- The page is **not business-verified**, so Nextdoor will not allow it to post.
+  The Verify button returns to the page admin rather than opening a flow.
+- The before/after post is written and the photo is ready; it can be published
+  as soon as verification is complete.
+- The ad account still has **no payment method**, and there is still **no Broom
+  Nextdoor page/ad account**.
+
 ## 2026-12-03 — Session 49: Nextdoor Conversion Pixel on Public Pages
 
 The BuildStack Nextdoor ad account's pixel
