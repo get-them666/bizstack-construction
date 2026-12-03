@@ -4,6 +4,45 @@
 
 ---
 
+## 2026-12-03 — Session 49: Nextdoor Conversion Pixel on Public Pages
+
+The BuildStack Nextdoor ad account's pixel
+(`0c51b96e-f8dc-4877-a535-81229061950c`) is installed in
+`templates/construction/base.html`, so `PAGE_VIEW` is recorded on the marketing
+site and the `/quote` landing page.
+
+### Scoping
+
+Deliberately excluded: `/bids`, `/projects`, `/portal`, `/crew`, `/admin`,
+`/settings`, `/payroll`, `/books`, `/monitor`, `/login` and `/tour`. Owner,
+client and crew activity is not fed into the ad account's audiences, and the
+unlisted product tour has its own template that never loads the pixel.
+
+### Verification
+
+- Rendered checks: `/`, `/services`, `/quote`, `/legal` contain the pixel;
+  `/portal/login` and `/crew` do not.
+- Live after deploy: home and `/quote` each contain **3** pixel references;
+  `/portal/login` and `/crew` contain **0**.
+- `test_nextdoor_pixel.py` pins the install and the exclusion list.
+- Gate: **1445 passed, 40 skipped, 0 failed**; pyflakes 0 blocking; brand check
+  clean.
+- Deployed as `51fcaec`; `scripts/live_smoke.py`: **94 passed, 0 failed**.
+
+### Ad account state (operational, no code)
+
+- BuildStack Construction is the only ad account on the login. The Nextdoor
+  switcher shows one business/ad account; there is **no Broom Service profile**.
+- The BuildStack quick-create draft was not saved when the browser navigated to
+  the account/pixels pages; the campaigns list shows 0 active. The settings and
+  creative are preserved in this repo (`marketing/nextdoor-2026-12/`).
+- Review findings before the draft was lost: the objective had been set to
+  “Promote your business” while the button was “Get quote”/website, the
+  destination was the homepage rather than `/quote`, and the copy ended
+  “Message us”. The coherent setup is **Increase website visits** →
+  `https://construction.bizstackperks.com/quote`.
+- The account still has **no payment method**, so nothing can publish or spend.
+
 ## 2026-12-02 — Session 48: Unlisted, Token-Gated Product Tour Route
 
 The tour from Session 47 is now shareable as one link without giving anyone a
