@@ -15,11 +15,14 @@
   (`thumbtack_session` table).
 - Dockerfile: `libatomic1` must be installed before Playwright; the Node driver
   links it and slim images don't ship it (exit 127 otherwise).
-- Verified: image builds, Chromium launches in-container, a real lead was queued
-  and drained as `dry-run` with a screenshot. The screenshot is the login wall,
-  which is expected until the one-time login is uploaded.
-- Pending: login upload → re-run dry-run to confirm the Send selectors → flip the
-  flag. Commits `c81545d` plus Dockerfile fixes.
+- Session: the account is Google-linked and the magic link never arrives, so the
+  signed-in Safari cookies (`p`, `ut`) were exported to a Playwright state and
+  stored in `thumbtack_session`.
+- Dry-run verified on a live lead (BC, house cleaning, Chesapeake): $150 entered,
+  381-char message filled, "Message <name>" enabled. The CTA is disabled until a
+  price exists and the masked field drops a digit unless typed slowly.
+- Pending: flip `THUMBTACK_AUTO_SEND=1`. Commits `c81545d`, `ed6642e` plus the
+  price-typing fix.
 
 ## 2026-12-03 — Session 55: Inbound Mail Fixed — It Was UNSEEN, Not Gmail
 
