@@ -4,6 +4,47 @@
 
 ---
 
+## 2026-12-03 — Session 53: Site Gallery, Yelp Photos, Yelp Ads Staged
+
+### Website — new Recent work gallery (`a1b07af`)
+
+- `/portfolio` now has a **Recent work** grid with 12 real finished-work photos
+  (5 kitchens, 4 baths, 2 decks, 1 addition) served from
+  `static/listing/recent/`.
+- The grid is additive; the existing before/after project cards and lightbox are
+  untouched.
+- `test_portfolio_gallery.py` pins the gallery: every referenced file exists, is
+  a real JPEG over 10 KB, and neither the template nor the section leaks the
+  Broom number.
+- Deployed `a1b07af`. Live smoke **94 passed, 0 failed**; production tree clean.
+
+### Yelp — photos
+
+- Uploaded 6 photos to the BuildStack listing via Yelp for Business
+  (kitchens, bath, deck). The public page now shows 7 business photos.
+
+### Yelp — ads (staged, not purchased)
+
+- Walked the 7-step ad flow: service area (13 locations), keywords, goal
+  (**website clicks** — call tracking would replace the public number), smart
+  photo selection from the gallery, ad text, budget.
+- Stopped at billing: **a card is required** and the budget needs owner
+  approval.
+- Default order was **$24/day avg, $720/month max**. Yelp pre-selects two
+  add-ons — Upgrade Package ($4/day) and License Verification ($1/day) — which
+  push it to **$29/day, $870/month max**.
+- Billing note in checkout: charged monthly starting **01/01/27**, or earlier
+  if the billing threshold is reached.
+
+### Blocked elsewhere
+
+- **Facebook:** joining groups / reacting returns "Open Facebook on your mobile
+  device to confirm your identity — certain actions have been restricted."
+  Account status shows no restrictions and no violations, so it is a temporary
+  action block, not a penalty.
+- **Nextdoor:** verification still cannot be started — the Verify button
+  redirects to `/page-admin/ads-management/` instead of the verification form.
+
 ## 2026-12-03 — Session 52: Nextdoor Gallery Replaced With Real Remodels
 
 The crude “BEFORE/AFTER” composites are gone from the BuildStack Nextdoor page.
