@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-03 — Session 55: Inbound Mail Fixed — It Was UNSEEN, Not Gmail
+
+Corrects the blocker recorded in Session 54.
+
+- Broom's `_poll_inbox()` searched `UNSEEN`. Thumbtack alerts are read in
+  webmail within minutes, so they were already "seen" when the worker polled.
+  Thumbtack ingestion stopped **2026-10-16** with 2,172 messages in the box.
+- The Gmail OAuth error was a red herring: Google Cloud project
+  `gen-lang-client-0991963353` is suspended over billing and its OAuth client is
+  deleted. The documented architecture reads IMAP 993 and sends via ZeptoMail,
+  so Gmail was legacy.
+- Fix in `~/bizstack-hosts` (`5c5ad75`): UID watermark in `email_poll_state`,
+  seeded at the newest UID (2172) so the backlog is not replayed, dedup still by
+  Message-ID, poll interval 900s → 120s. Test `test_imap_uid_poll.py`.
+- Verified: IMAP login OK, watermark seeded, `_poll_inbox()` returns `[]`
+  cleanly, no poll failures after restart.
+
 ## 2026-12-03 — Session 54: Broom Cleaning Quotes In The First Touch
 
 ### What changed (`~/bizstack-hosts`, `5395011`)
