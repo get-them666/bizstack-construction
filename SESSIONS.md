@@ -4,6 +4,41 @@
 
 ---
 
+## 2026-12-03 — Session 51: Nextdoor Page Filled Out
+
+The BuildStack Nextdoor page now has the content a prospect needs before they
+call.
+
+### Done
+
+- **Cover** rebuilt at 1200 × 544 with the legal name **BuildStack
+  Construction LLC**, “Licensed, bonded & insured”, the service area, the
+  service lines, “Free on-site estimate” and **Virginia LLC · SCC ID
+  12097281**. Uploaded and saved; the live page serves the new cover uncropped.
+- **Bio** saved (the approved description: licensed/bonded/insured, service
+  area, trades, rental make-readies, one written scope, fixed price, free
+  on-site estimate).
+- **Photo gallery**: four real project photos (kitchen, bath before/after,
+  addition before/after, deck before/after) uploaded and saved.
+- Phone `(757) 846-9275`, website, email and the nine service categories were
+  already on the page and remain.
+
+### Still open
+
+- **Hours**: the page has a row of 15-minute `react-select` dropdowns for each
+  day. Programmatic selection did not stick, so the page still has no hours.
+  Manual entry needed: **Mon–Sat, 7:00 AM – 8:00 PM; Sunday closed.**
+- **Address**: the public sidebar still shows **“Vance Circle”**, which is the
+  account-level address and is **not** the business address. The page editor’s
+  “Display address on your business page” toggle and the page’s street-address
+  field did not remove it. The correct address is **701 Dana Dr, Chesapeake, VA
+  23321**, and it should not be listed publicly. This needs the Nextdoor
+  business/account settings or support to change or hide.
+- **Verification** is still pending, so the page cannot post yet.
+
+Assets: `marketing/nextdoor-2026-12/buildstack-page-cover.jpg` and
+`gallery-*.jpg`.
+
 ## 2026-12-03 — Session 50: Nextdoor Page Cover Fixed
 
 The BuildStack Nextdoor page cover was a full-width image that Nextdoor
