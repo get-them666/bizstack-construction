@@ -4,6 +4,70 @@
 
 ---
 
+## 2026-12-02 — Session 47: Role-by-Role Product Tour of Both Brands
+
+Documentation deliverable, no application code changed and no production rows
+touched.
+
+### What was produced
+
+- `docs/product-tour/README.md` — a written tour of both products for
+  prospects, investors and new staff, with 36 captioned screenshots and a role
+  matrix.
+- `docs/product-tour/images/*.jpg` — screenshots at 900 px wide, ~10 MB total.
+- `scripts/seed_demo_tour.py` — reproducible Construction demo data.
+
+### Roles covered
+
+| Product | Roles |
+|---|---|
+| BuildStack Construction | public visitor, owner/admin (pipeline, bids, bid detail, projects, payroll, books, leads, monitor, settings), client portal, crew app |
+| Broom Service | public visitor, admin/owner (dashboard, calendar, hosts, leads, accounting, messages, access), host portal, guest booking |
+
+The guide also explains how the two brands connect (renovation → STR
+operations) and keeps the brand distinction explicit.
+
+### Demo environment
+
+Two throwaway local databases, never production:
+
+- `bz_demo_tour` (Construction), port 8010
+- `bz_demo_tour_hosts` (Broom), port 8011
+
+Demo accounts (local only): `admin@example.com` / `TourDemo123!`,
+`client@example.com` / `TourDemo123!`, crew phone `+15555550101` PIN `2468`,
+host `host@example.com` / `TourDemo123!`.
+
+The Construction seeder refuses to run unless `DEMO_TOUR_SEED=1` and the
+database name contains `demo`. OTP was disabled, outbound automation turned
+off, and no vendor keys were present, so no email, SMS, call, payment or paid
+lookup was made while capturing.
+
+### Captured flows verified
+
+- Construction board: only `new`/`drafting` rows show red **overdue**;
+  `sent`/`shortlist` show blue **Submitted · due …**; Won/Lost are off the
+  active view.
+- Client portal: project progress, payment schedule, invoices, messages.
+- Crew: dashboard, hours, pay, training, phone app.
+- Broom: admin dashboard with seeded hosts/bookings, host portal with
+  properties and schedule, guest `/book` flow.
+
+### Verification
+
+- `scripts/quality_gate.sh`: **1428 passed, 40 skipped, 0 failed**; pyflakes 0
+  blocking; brand check clean.
+- No production data was read into the guide; all names, addresses, emails and
+  amounts are placeholders.
+- Demo servers were stopped after capture; the databases were kept for
+  reproducibility.
+
+### Deploy
+
+Docs-only commit `54e38b3`. The production deploy dir was fast-forwarded and
+the image rebuilt so the running files match `main`; `scripts/live_smoke.py`
+passed **94/0**.
+
 ## 2026-12-02 — Session 46: Applied Bid Cleanup and Enabled Automatic Expiry
 
 Owner-approved production data change. Backups taken first:
