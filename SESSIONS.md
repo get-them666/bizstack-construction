@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-03 — Session 56: Thumbtack Browser Worker (Broom, dry-run)
+
+- Thumbtack has no pro API; the opportunity page resolves from the email's
+  tracked link to `/dispatcher/invite?request_id=…&request_pk=…`.
+- `~/bizstack-hosts/thumbtack_autosend.py` queues one row per lead URL, builds a
+  cleaning quote with the same `_auto_quote` logic, screenshots, and only submits
+  when `THUMBTACK_AUTO_SEND=1` with a saved session. Default is **0**.
+- `scripts/thumbtack_login.py` saves a storage state for the headless container
+  (`thumbtack_session` table).
+- Dockerfile: `libatomic1` must be installed before Playwright; the Node driver
+  links it and slim images don't ship it (exit 127 otherwise).
+- Verified: image builds, Chromium launches in-container, a real lead was queued
+  and drained as `dry-run` with a screenshot. The screenshot is the login wall,
+  which is expected until the one-time login is uploaded.
+- Pending: login upload → re-run dry-run to confirm the Send selectors → flip the
+  flag. Commits `c81545d` plus Dockerfile fixes.
+
 ## 2026-12-03 — Session 55: Inbound Mail Fixed — It Was UNSEEN, Not Gmail
 
 Corrects the blocker recorded in Session 54.
