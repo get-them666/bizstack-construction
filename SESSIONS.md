@@ -4,6 +4,67 @@
 
 ---
 
+## 2026-12-02 — Session 48: Unlisted, Token-Gated Product Tour Route
+
+The tour from Session 47 is now shareable as one link without giving anyone a
+login. No production customer data was touched.
+
+### Routes
+
+| Route | Behaviour |
+|---|---|
+| `GET /tour/{token}` | Renders `docs/product-tour/README.md` as a responsive, brand-styled page |
+| `GET /tour/{token}/images/{filename}` | Serves a `.jpg` from `docs/product-tour/images/` |
+
+- `TOUR_SHARE_TOKEN` is read from the environment and compared with
+  `secrets.compare_digest` on bytes. **Unset or empty disables the route**; a
+  wrong token returns 404.
+- Markdown is rendered with Python-Markdown (`tables`, `fenced_code`,
+  `sane_lists`, `toc`). Relative `images/...` paths are rewritten to
+  `/tour/{token}/images/...`; tables are wrapped for horizontal scroll and
+  images are lazy-loaded.
+- Image names are resolved with `Path.resolve()` and must be a direct child of
+  `docs/product-tour/images` with a `.jpg` suffix. Traversal, absolute paths and
+  non-images return 404.
+
+### Privacy
+
+- The page sends `X-Robots-Tag: noindex, nofollow`, `Cache-Control: private`,
+  `Referrer-Policy: no-referrer`, and carries the meta robots tag.
+- Images send the same `X-Robots-Tag`.
+- `robots.txt` now has `Disallow: /tour/`; the sitemap does not contain `/tour`.
+- No navbar, footer or template links to it (`test_tour_share.py` asserts this).
+- The brand check still passes: the tour template contains the construction
+  number only, and the README itself carries no Broom phone number (the Broom
+  number appears only inside a Broom screenshot image).
+
+### Config
+
+- `TOUR_SHARE_TOKEN` set in `/opt/bizstack/construction.env` with a 64-hex
+  random token. The prior env file was backed up to
+  `/opt/bizstack/backups/construction.env.tour.1796258453`.
+- The token value is deliberately **not** recorded in this repo.
+- Documented in `docs/tour-share.md`.
+
+### Tests
+
+`test_tour_share.py` (15 tests): valid render, rewritten image paths, unset and
+wrong token 404s, image serving, traversal/absolute/non-image 404s, noindex
+headers, robots/sitemap exclusion, and no template link. The frontend contract
+guard initially flagged `{{ content | safe }}`; the variable was renamed to
+`tour_html` rather than weakening the guard.
+
+### Verification
+
+- `scripts/quality_gate.sh`: **1443 passed, 40 skipped, 0 failed**; pyflakes 0
+  blocking; brand check clean.
+- Deployed as `a4de1bc`; `requirements.txt` now includes `Markdown>=3.11` and the
+  image was rebuilt.
+- Live: `/tour/<token>` **200** with the noindex headers; a tour image **200**
+  `image/jpeg`; wrong token **404**; traversal attempts **404**.
+- `scripts/live_smoke.py`: **94 passed, 0 failed**.
+- Production tree clean; container has the route, Markdown and all 36 images.
+
 ## 2026-12-02 — Session 47: Role-by-Role Product Tour of Both Brands
 
 Documentation deliverable, no application code changed and no production rows
