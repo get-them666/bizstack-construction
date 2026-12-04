@@ -56,12 +56,15 @@ def main() -> int:
 
     sent = blocked = failed = 0
     for vid, company, email in rows:
-        if suppression.is_suppressed(db, email=email):
+        blocked_flag, reason = suppression.is_suppressed(db, email=email)
+        if blocked_flag:
             with db.cursor() as cur:
-                cur.execute("UPDATE vendor_targets SET status='blocked' WHERE id=%s;", (vid,))
+                cur.execute(
+                    "UPDATE vendor_targets SET status='blocked', notes=%s WHERE id=%s;",
+                    (f"suppressed: {reason}"[:300], vid))
             db.commit()
             blocked += 1
-            print(f"blocked  {company} <{email}>")
+            print(f"blocked  {company} <{email}>  {reason}")
             continue
 
         body = BODY.format(company=company)
