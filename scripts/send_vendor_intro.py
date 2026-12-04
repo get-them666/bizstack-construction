@@ -46,6 +46,7 @@ def main() -> int:
     db = psycopg.connect(os.environ["DATABASE_URL"])
     vendor_outreach.ensure_schema(db)
     vendor_outreach.seed(db)
+    suppression.ensure_schema(db)
 
     with db.cursor() as cur:
         cur.execute(
