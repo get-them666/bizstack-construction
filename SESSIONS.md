@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-12-03 — Session 57: Vendor Outreach — Hampton Roads Property Managers
+
+- Added `vendor_targets` + `/vendors` (admin) with **nine real PM companies**
+  (KRS, Osprey, Keyrenter, Abrams, PPM Virginia, TREG, Hampton Roads PM, Doud,
+  Encompass). Seven have a public email; KRS and Keyrenter are `needs_email`.
+- **Kept out of the lead pipeline on purpose** — these are B2B prospects and must
+  never enter a customer sequence. Seeding is idempotent on `website`.
+- `test_vendor_outreach.py` pins the separation, the idempotency and the brand
+  check. Quality gate passed; deployed; smoke **94/0**.
+- Nothing has been emailed. The intro pitch is drafted and waiting on approval.
+
 ## 2026-12-03 — Session 56: Thumbtack Browser Worker (Broom, dry-run)
 
 - Thumbtack has no pro API; the opportunity page resolves from the email's
