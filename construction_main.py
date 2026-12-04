@@ -3916,6 +3916,23 @@ async def marketing_page(request: Request, db=Depends(get_db)):
     })
 
 
+@app.get("/vendors", response_class=HTMLResponse)
+async def vendors_page(request: Request, db=Depends(get_db)):
+    """Property managers who can hand us make-readies.
+
+    Separate from leads on purpose: these are B2B prospects and must never be
+    enrolled in a customer sequence.
+    """
+    require_admin(request)
+    import vendor_outreach
+
+    vendor_outreach.seed(db)
+    return templates.TemplateResponse(request=request, name="vendors.html", context={
+        "user": {"email": require_auth(request)[1]},
+        "targets": vendor_outreach.list_targets(db),
+    })
+
+
 @app.post("/marketing/facebook")
 async def marketing_facebook_post(request: Request, db=Depends(get_db)):
     require_admin(request)
