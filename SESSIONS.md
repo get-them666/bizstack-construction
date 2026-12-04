@@ -4,6 +4,22 @@
 
 ---
 
+## 2026-12-04 — Session 58: Vendor Intros Sent
+
+- Sent the make-ready/turnover intro to the **seven** property managers with a
+  public address (Osprey, Abrams, PPM Virginia, TREG, Hampton Roads PM, Doud,
+  Encompass). `sent=7 blocked=0 failed=0`.
+- KRS Holdings and Keyrenter remain `needs_email` (portal/contact form only).
+- `vendor_targets` now records `last_contacted_at` and `next_followup_at`
+  (+3 days, **2026-12-07**). The automated follow-up sender is not built yet.
+- **Guard:** the seven addresses were added to the Broom `suppression_list`
+  (`kind=internal`, channel `any`, source `vendor_outreach`) so the inbound
+  email bot cannot answer a vendor reply with customer copy. Manual replies are
+  unaffected.
+- Two bugs found on the way: `is_suppressed` returns `(blocked, reason)` (not a
+  bool), and `suppression.add` needs a `dict_row` connection or it fails on
+  `row["id"]`.
+
 ## 2026-12-03 — Session 57: Vendor Outreach — Hampton Roads Property Managers
 
 - Added `vendor_targets` + `/vendors` (admin) with **nine real PM companies**
