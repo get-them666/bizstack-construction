@@ -37,8 +37,10 @@ def ensure_schema(db) -> None:
             " status VARCHAR(20) NOT NULL DEFAULT 'new',"
             " notes TEXT,"
             " last_contacted_at TIMESTAMP WITH TIME ZONE,"
+            " next_followup_at TIMESTAMP WITH TIME ZONE,"
             " created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW());"
         )
+        cur.execute("ALTER TABLE vendor_targets ADD COLUMN IF NOT EXISTS next_followup_at TIMESTAMP WITH TIME ZONE;")
     db.commit()
 
 

@@ -76,6 +76,7 @@ def main() -> int:
         with db.cursor() as cur:
             cur.execute(
                 "UPDATE vendor_targets SET status=%s, last_contacted_at=NOW(),"
+                " next_followup_at = NOW() + INTERVAL '3 days',"
                 " notes = COALESCE(notes,'') || %s WHERE id=%s;",
                 ("contacted" if ok else "failed",
                  f"\nintro sent {company}" if ok else "\nintro failed", vid))
