@@ -447,15 +447,47 @@
 
             var byLead = collectVisible();
             var leads = Object.keys(byLead);
-            var work = [];
-            for (var i = 0; i < leads.length; i++) {
-                work.push(refreshStatus(Number(leads[i]), byLead[leads[i]]));
+            if (!leads.length) { pollInFlight = false; return; }
+
+            // One batched request replaces one-per-lead.  The old fan-out
+            // saturated the DB pool every 5 s and deadlocked the fire-all
+            // sweep (2026-12-05: fourth outage in 24 h from one button).
+            var idsParam = leads.join(',');
+            var request;
+            try {
+                request = fetchJson(
+                    '/api/outbound/status-batch?lead_ids=' + encodeURIComponent(idsParam),
+                    { method: 'GET' },
+                    STATUS_TIMEOUT_MS
+                );
+            } catch (err) {
+                debug('batch status request could not start', err);
+                pollInFlight = false;
+                return;
             }
 
-            Promise.all(work).then(function () {
-                pollInFlight = false;
-            }, function (err) {
-                debug('poll tick', err);
+            request.then(function (res) {
+                if (stoppedByRedirect(res)) { haltPolling(); return; }
+                return readJson(res).then(function (data) {
+                    if (!res.ok || !data || data.ok === false) {
+                        debug('batch status failed', res.status);
+                        return;
+                    }
+                    var statuses = data.statuses || {};
+                    for (var i = 0; i < leads.length; i++) {
+                        var lid = leads[i];
+                        var info = statuses[lid];
+                        if (!info) continue;
+                        var els = byLead[lid];
+                        for (var j = 0; j < els.length; j++) {
+                            applyStatus(els[j], info.status || 'not_called', info.last_at);
+                        }
+                    }
+                });
+            }).catch(function (err) {
+                if (err && err.name === 'AbortError') return;
+                debug('batch status error', err);
+            }).then(function () {
                 pollInFlight = false;
             });
         } catch (e) {

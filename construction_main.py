@@ -10722,6 +10722,72 @@ async def outbound_status_route(request: Request, lead_id: int = 0,
     })
 
 
+@app.get("/api/outbound/status-batch")
+async def outbound_status_batch_route(request: Request, lead_ids: str = "",
+                                        db=Depends(get_db)):
+    """Batched call-status lookup for every lead visible on the board.
+
+    The old per-lead GET fired one DB round-trip per row every 5 s; with 50+
+    leads on the page that alone saturated the pool and deadlocked the fire-all
+    sweep (2026-12-05: fourth outage in 24 h).  One ``WHERE lead_id = ANY(...)``
+    replaces the whole volley.
+    """
+    require_admin(request)
+    raw_ids = [p.strip() for p in lead_ids.split(",") if p.strip().isdigit()]
+    ids = [int(x) for x in raw_ids if int(x) > 0]
+    if not ids:
+        return JSONResponse(content={"ok": True, "statuses": {}})
+    # Cap at a reasonable board size; a page never shows more than this.
+    ids = ids[:200]
+
+    status_map = {
+        "": "not_called",
+        "dialed": "dialed",
+        "in_progress": "in_progress",
+        "answered": "answered",
+        "answering": "answered",
+        "opted_out": "opted_out",
+    }
+
+    rows = {}
+    try:
+        with db.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT ON (lead_id) lead_id, call_sid, status, "
+                "created_at FROM bot_calls WHERE lead_id = ANY(%s) "
+                "ORDER BY lead_id, created_at DESC;",
+                (ids,),
+            )
+            for r in cur.fetchall():
+                lid = r.get("lead_id") if hasattr(r, "get") else r[0]
+                raw = str((r.get("status") if hasattr(r, "get") else r[2]) or "").strip().lower()
+                last_at = (r.get("created_at") if hasattr(r, "get") else r[3])
+                if last_at is not None and hasattr(last_at, "isoformat"):
+                    last_at = last_at.isoformat()
+                elif last_at is not None:
+                    last_at = str(last_at)
+                rows[str(lid)] = {
+                    "status": status_map.get(raw, "dialed"),
+                    "last_at": last_at,
+                }
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        # bot_calls may not exist yet; return empty rather than 500.
+        rows = {}
+
+    # Fill in "not_called" for leads the query did not return so the UI does
+    # not have to guess between "never called" and "missing from batch".
+    for lid in ids:
+        k = str(lid)
+        if k not in rows:
+            rows[k] = {"status": "not_called", "last_at": None}
+
+    return JSONResponse(content={"ok": True, "statuses": rows})
+
+
 @app.get("/api/outbound/campaign")
 async def outbound_campaign_route(request: Request, db=Depends(get_db)):
     """Campaign readiness, from the helpers that actually enforce it."""
