@@ -4,6 +4,37 @@
 
 ---
 
+## 2026-12-04 — Session 59: Outbound Email Paused (Review Mode, Drafts Staging)
+
+Owner asked that construction stop sending email tonight only, while still
+staging drafts so they can go out tomorrow.
+
+**Change (env-only, no code):** in `/opt/bizstack/construction.env`
+
+- `LEAD_AUTO_SEND=1` → `0` — review mode: new first-touch drafts are written to
+  `leads.draft_reply` but `auto_reply.fire_lead_draft` is never called.
+- `LEAD_SOURCE_AUTO_EMAIL=1` → `0` — lead-ingest no longer auto-emails.
+- `OUTBOUND_CAMPAIGN_ENABLED=1` → `0` and `OUTBOUND_CAMPAIGN_SCHEDULED=1` → `0`
+  — the batch campaign sender is unarmed (it needs both).
+- Backup taken first: `/opt/bizstack/backups/construction.env.<ts>.pre-email-pause`.
+
+Container recreated with `docker compose up -d construction` (env_file change),
+`GET /health` → **200**. Live container env confirmed all four at `0`.
+Inbound loops left running (zoho-imap, zoho-mail, permit-scan, lead-source 6h,
+lead-enrich staging) so drafts keep accumulating: **32 staged** in
+`leads.draft_reply` after the restart.
+
+**To re-enable tomorrow (single command on the droplet):**
+
+```bash
+cd /opt/bizstack && sed -i -E 's/^LEAD_AUTO_SEND=.*/LEAD_AUTO_SEND=1/; s/^LEAD_SOURCE_AUTO_EMAIL=.*/LEAD_SOURCE_AUTO_EMAIL=1/; s/^OUTBOUND_CAMPAIGN_ENABLED=.*/OUTBOUND_CAMPAIGN_ENABLED=1/; s/^OUTBOUND_CAMPAIGN_SCHEDULED=.*/OUTBOUND_CAMPAIGN_SCHEDULED=1/' construction.env && docker compose up -d construction
+```
+
+No code change, no image rebuild, no git-tracked files touched. Flags stay off
+until the command above is run — nothing auto-restores them.
+
+---
+
 ## 2026-12-04 — Session 58: Vendor Intros Sent
 
 - Sent the make-ready/turnover intro to the **seven** property managers with a
