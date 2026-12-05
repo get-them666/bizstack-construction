@@ -9328,25 +9328,39 @@ async def bot_health_route(request: Request, db=Depends(get_db)):
     """
     require_admin(request)
     try:
-        return auto_reply.bot_health(db)
+        data = auto_reply.bot_health(db)
+        # The leads page polls this while a fire-all sweep runs, so the owner
+        # can see how many of the queue have gone out without reading logs.
+        data["fire_all"] = auto_reply.fire_all_status()
+        return data
     except Exception as exc:
         print(f"[auto-reply] bot/health failed: {exc}", flush=True)
         return JSONResponse(status_code=500, content={"error": str(exc)[:300]})
 
 
+def _fire_all_db():
+    """Own connection for the background sweep.
+
+    The request's pooled connection is returned the moment the response goes
+    out, and a full queue takes ~20s per draft, so the sweep cannot borrow it.
+    """
+    return psycopg.connect(db_url, row_factory=dict_row)
+
+
 @app.post("/api/leads/fire-all-drafts")
-async def fire_all_drafts_route(request: Request, db=Depends(get_db)):
+async def fire_all_drafts_route(request: Request):
     require_admin(request)
     # Scoped to this company. Without the scope this button would send every
     # staged draft on this site.
     #
-    # In a worker thread, not on the event loop. This loop sends one draft at a
-    # time and each send can pay a full transport timeout; run inline it froze
-    # every other page for minutes (2026-11-15: the site "wouldn't load" while
-    # one click sat on blocked SMTP connects).
-    result = await asyncio.to_thread(auto_reply.fire_all_drafts, db, "construction")
+    # One click releases the queue at 20s per email in a background thread and
+    # returns immediately. Sending the whole queue inline would time out the
+    # request (2026-11-15: the site "wouldn't load" while one click sat on
+    # blocked SMTP connects) and leave the browser showing an error while the
+    # sends carried on.
+    started, status = auto_reply.start_fire_all("construction", _fire_all_db)
     if request.headers.get("hx-request"):
-        return JSONResponse(content=result)
+        return JSONResponse(content={"started": started, **status})
     return RedirectResponse(url=request.headers.get("referer") or "/leads", status_code=status.HTTP_303_SEE_OTHER)
 
 

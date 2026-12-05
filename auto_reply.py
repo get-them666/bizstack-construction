@@ -1306,6 +1306,23 @@ def _fire_gap() -> float:
     return max(0.0, min(gap, 600.0))
 
 
+def _fire_all_gap() -> float:
+    """Seconds between sends in the background fire-all sweep.
+
+    The owner's "send all of them" click releases the queue one email at a time.
+    FIRE_ALL_GAP_SECONDS (20s) is the pace; when it is unset this falls back to
+    _fire_gap() so an existing deployment keeps its configured behaviour.
+    """
+    raw = (os.getenv("FIRE_ALL_GAP_SECONDS") or "").strip()
+    if not raw:
+        return _fire_gap()
+    try:
+        gap = float(raw)
+    except (TypeError, ValueError):
+        return _fire_gap()
+    return max(0.0, min(gap, 600.0))
+
+
 def _fire_cap() -> int:
     try:
         return max(1, int(os.getenv("FIRE_ALL_MAX", "10") or 10))
@@ -1328,15 +1345,20 @@ def _row_id(row):
         return None
 
 
-def fire_all_drafts(db, company_key=None):
-    """Owner action: fire staged review drafts, paced and capped per click.
+def fire_all_drafts(db, company_key=None, *, gap=None, limit=None, on_progress=None):
+    """Owner action: fire staged review drafts, one at a time, paced.
 
     Loops over leads with a draft_reply set, sends each via fire_lead_draft
     (which re-checks caps + scrub per lead), and reports sent/skipped. Channel
     transports are circuit-broken independently: three consecutive SMS failures
     stop further SMS attempts in this sweep but leave email drafts running.
     Returns {"pending": n, "attempted": m, "sent": k, "skipped": j,
-    "reasons": {...}, "circuit_broken": [...]}."""
+    "reasons": {...}, "circuit_broken": [...]}.
+
+    ``limit`` defaults to FIRE_ALL_MAX (the per-click cap). Pass ``0`` to send
+    the whole queue -- that is what the background sweep does. ``gap`` overrides
+    the seconds between sends. ``on_progress`` is called with the running counts
+    after every draft so a route can report progress without a second query."""
     company_key = company_key if company_key in COMPANIES else None
     _ensure_draft_column(db)
     pending = []
@@ -1366,10 +1388,10 @@ def fire_all_drafts(db, company_key=None):
         print(f"[auto-reply] fire-all query failed: {exc}", flush=True)
         return {"pending": 0, "sent": 0, "skipped": 0, "errors": [f"query failed: {exc}"]}
     total_pending = len(pending)
-    cap = _fire_cap()
-    if len(pending) > cap:
+    cap = _fire_cap() if limit is None else max(0, int(limit))
+    if cap and len(pending) > cap:
         pending = pending[:cap]
-    gap = _fire_gap()
+    gap = _fire_all_gap() if gap is None else max(0.0, min(float(gap), 600.0))
     sent = 0
     skipped = 0
     reasons = {}
@@ -1380,7 +1402,9 @@ def fire_all_drafts(db, company_key=None):
     # now breaks only itself; the other channel keeps sending.
     consecutive = {"text": 0, "email": 0}
     broken = set()
+    attempted = 0
     for ck, lead_id in pending:
+        attempted += 1
         res = fire_lead_draft(db, ck, lead_id, force=True, skip_channels=broken)
         attempts = res.get("attempts") or []
         if res.get("sent"):
@@ -1408,6 +1432,13 @@ def fire_all_drafts(db, company_key=None):
                     label = f"{channel} transport down — remaining {channel} drafts skipped"
                     reasons[label] = reasons.get(label, 0) + 1
                     print(f"[auto-reply] fire-all circuit-breaker: {label}", flush=True)
+        if on_progress:
+            try:
+                on_progress({"pending": total_pending, "attempted": attempted,
+                             "sent": sent, "skipped": skipped, "reasons": dict(reasons)})
+            except Exception:
+                # A progress reporter must never be able to stop a sweep.
+                pass
         if res.get("sent") and gap:
             time.sleep(gap)
     print(f"[auto-reply] fire-all: {total_pending} pending, {len(pending)} attempted, "
@@ -1415,6 +1446,97 @@ def fire_all_drafts(db, company_key=None):
     return {'pending': total_pending, 'attempted': len(pending), 'sent': sent,
             'skipped': skipped, 'reasons': reasons, 'circuit_broken': sorted(broken),
             'capped': total_pending > len(pending)}
+
+
+_FIRE_ALL_LOCK = threading.Lock()
+_FIRE_ALL_STATE = {
+    "running": False,
+    "company": None,
+    "started_at": None,
+    "finished_at": None,
+    "pending": 0,
+    "attempted": 0,
+    "sent": 0,
+    "skipped": 0,
+    "reasons": {},
+    "error": "",
+    "result": None,
+}
+
+
+def fire_all_status():
+    """Snapshot of the background fire-all sweep, safe to call from a route."""
+    with _FIRE_ALL_LOCK:
+        snap = dict(_FIRE_ALL_STATE)
+        snap["reasons"] = dict(snap.get("reasons") or {})
+        return snap
+
+
+def start_fire_all(company_key, db_factory, *, gap=None, limit=0):
+    """Start the paced sweep in the background and return ``(started, status)``.
+
+    The owner's click should look like the owner working the list: one draft at
+    a time, FIRE_ALL_GAP_SECONDS (20s) apart, until the queue is empty. The
+    request returns immediately -- a 200-draft release is ~70 minutes and would
+    otherwise time out mid-sweep with the browser showing an error while sends
+    kept going.
+
+    ``limit=0`` means the whole queue. A second click while a sweep is running
+    returns ``started=False`` instead of stacking two senders on one queue.
+
+    The sweep opens its own connection: the request's pooled connection is
+    returned as soon as the response goes out, and a send can outlive it.
+    """
+    with _FIRE_ALL_LOCK:
+        if _FIRE_ALL_STATE.get("running"):
+            return False, dict(_FIRE_ALL_STATE)
+        _FIRE_ALL_STATE.update({
+            "running": True,
+            "company": company_key,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+            "pending": 0,
+            "attempted": 0,
+            "sent": 0,
+            "skipped": 0,
+            "reasons": {},
+            "error": "",
+            "result": None,
+        })
+
+    def _progress(update):
+        with _FIRE_ALL_LOCK:
+            for key in ("pending", "attempted", "sent", "skipped", "reasons"):
+                if key in update:
+                    _FIRE_ALL_STATE[key] = update[key]
+
+    def _run():
+        conn = None
+        try:
+            conn = db_factory()
+            result = fire_all_drafts(conn, company_key, gap=gap, limit=limit,
+                                     on_progress=_progress)
+            with _FIRE_ALL_LOCK:
+                _FIRE_ALL_STATE["result"] = result
+                _FIRE_ALL_STATE["sent"] = result.get("sent", 0)
+                _FIRE_ALL_STATE["skipped"] = result.get("skipped", 0)
+                _FIRE_ALL_STATE["reasons"] = dict(result.get("reasons") or {})
+        except Exception as exc:  # noqa: BLE001 - a dead sweep must not wedge the flag
+            with _FIRE_ALL_LOCK:
+                _FIRE_ALL_STATE["error"] = str(exc)[:300]
+            print(f"[auto-reply] fire-all background sweep failed: {exc}", flush=True)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            with _FIRE_ALL_LOCK:
+                _FIRE_ALL_STATE["running"] = False
+                _FIRE_ALL_STATE["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+    threading.Thread(target=_run, daemon=True, name="fire-all-sweep").start()
+    return True, fire_all_status()
 
 
 def auto_reply_to_lead(db, company_key, *, name="", phone="", email="", service="", address="",
