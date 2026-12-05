@@ -222,3 +222,27 @@ def test_background_sweep_reports_progress(monkeypatch):
 
     assert original()["sent"] == 3
     assert any(s["attempted"] >= 1 for s in seen), "progress must be visible while it runs"
+
+
+def test_review_header_never_becomes_the_subject():
+    """_stage_draft writes a review header as line 1; line 1 is the subject.
+
+    Before the fix the marker -- including the recipient's address -- shipped
+    as the subject line of the email.
+    """
+    raw = ("[BOT DRAFT REPLY – email, not sent] To: customer@example.com\n"
+           "Hello from BuildStack Construction\n\nHi Test,")
+    cleaned = auto_reply._strip_draft_header(raw)
+
+    assert cleaned.splitlines()[0] == "Hello from BuildStack Construction"
+    assert "customer@example.com" not in cleaned
+
+
+def test_text_review_header_is_stripped_too():
+    raw = "[BOT DRAFT REPLY – text, not sent] To: +15555550100\nHi Test, quick note"
+    assert auto_reply._strip_draft_header(raw).startswith("Hi Test")
+
+
+def test_plain_draft_is_left_alone():
+    raw = "Hello from BuildStack Construction\n\nHi Test,"
+    assert auto_reply._strip_draft_header(raw) == raw

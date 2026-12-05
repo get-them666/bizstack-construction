@@ -938,6 +938,20 @@ def _strip_draft_marker(notes: str) -> str:
     return _re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+_DRAFT_HEADER_RE = re.compile(r"^\[BOT DRAFT REPLY[^\]]*\]\s*To:[^\n]*\n?", re.IGNORECASE)
+
+
+def _strip_draft_header(draft: str) -> str:
+    """Drop the ``[BOT DRAFT REPLY …] To: …`` review header from a staged draft.
+
+    ``_stage_draft`` writes that header as the first line for the review UI, but
+    the send path treats line 1 as the subject. Left in place it shipped
+    "[BOT DRAFT REPLY – email, not sent] To: customer@example.com" as the
+    subject line. Only a leading header is removed; anything else is untouched.
+    """
+    return _DRAFT_HEADER_RE.sub("", (draft or ""), count=1).strip()
+
+
 def _is_permit_assumed_whole_home(source, est) -> bool:
     """True when a permit import would get the default 1,750 sq ft ballpark.
 
@@ -1159,12 +1173,17 @@ def fire_lead_draft(db, company_key, lead_id, *, force=False, skip_channels=None
         if not lead:
             result["why"] = "lead not found"
             return result
-        draft = (lead.get("draft_reply") or "").strip()
-        if not draft:
+        raw_draft = (lead.get("draft_reply") or "").strip()
+        if not raw_draft:
             result["why"] = "no draft staged"
             return result
+        # Drafts staged by _stage_draft carry a "[BOT DRAFT REPLY …] To: …"
+        # review header. Line 1 is the subject when the send is built, so
+        # without this the marker -- including the recipient address -- shipped
+        # as the email subject.
+        candidate_channel = "text" if raw_draft.startswith("[BOT DRAFT REPLY – text") else "email"
+        draft = _strip_draft_header(raw_draft)
         body = draft.split("\n", 1)[1] if "\n" in draft else draft
-        candidate_channel = "text" if draft.startswith("[BOT DRAFT REPLY – text") else "email"
         candidate_channels = ["text", "email"] if candidate_channel == "text" else ["email", "text"]
         candidate_channels = [c for c in candidate_channels if c not in skip]
         if not candidate_channels:
