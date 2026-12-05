@@ -9358,9 +9358,9 @@ async def fire_all_drafts_route(request: Request):
     # request (2026-11-15: the site "wouldn't load" while one click sat on
     # blocked SMTP connects) and leave the browser showing an error while the
     # sends carried on.
-    started, status = auto_reply.start_fire_all("construction", _fire_all_db)
+    started, fire_status = auto_reply.start_fire_all("construction", _fire_all_db)
     if request.headers.get("hx-request"):
-        return JSONResponse(content={"started": started, **status})
+        return JSONResponse(content={"started": started, **fire_status})
     return RedirectResponse(url=request.headers.get("referer") or "/leads", status_code=status.HTTP_303_SEE_OTHER)
 
 
