@@ -4,6 +4,32 @@
 
 ---
 
+## 2026-12-05 — Session 61: Batch Outbound Status Kills Poll-Induced Deadlocks
+
+**Root cause — fourth outage in 24 h from the leads page.**
+`outbound-calls.js` fired one `GET /api/outbound/status?lead_id=X` per visible
+row every 5 s. With 50+ leads on the board that saturated the DB pool and
+deadlocked the fire-all background sweep. Caddy logged `dial tcp 172.18.0.4:8000:
+i/o timeout` on every request → 502 across the entire site.
+
+**Fix — batched status endpoint (commit `90664d8`).**
+- New `GET /api/outbound/status-batch?lead_ids=1,2,3` uses a single
+  `WHERE lead_id = ANY(...)` query with `DISTINCT ON (lead_id)` to return
+  the latest call status for every visible lead at once.
+- `outbound-calls.js` `pollOnce()` now makes one batch request instead of
+  N individual ones. `refreshStatus()` stays for post-call single-lead
+  updates.
+- Batch capped at 200 IDs; missing leads get `"not_called"` so the UI
+  never guesses.
+- Regression: `test_outbound_status_batch.py` (3 tests).
+
+**Deploy:** rsync → docker compose build → restart. Live smoke 94/94 pass.
+Production `git status` clean. No deadlocks or errors in container logs
+post-deploy. All public pages 200, auth boundaries hold (401/303),
+voice.swml and sitemap verified.
+
+---
+
 ## 2026-12-05 — Session 60: Fire-All Background Sweep, Draft Fix, Calls Restored
 
 **Feature — "Fire all drafts" drains the queue (commit `5702059`).**
