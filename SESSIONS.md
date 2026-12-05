@@ -4,6 +4,60 @@
 
 ---
 
+## 2026-12-05 — Session 60: Fire-All Background Sweep, Draft Fix, Calls Restored
+
+**Feature — "Fire all drafts" drains the queue (commit `5702059`).**
+The button sent at most `FIRE_ALL_MAX` (10) drafts inline, so a 233-lead
+queue was a 12-click job and the request stayed open across every SMTP
+timeout. A click now starts a **single-flight background sweep** with its own
+DB connection: one draft at a time, `FIRE_ALL_GAP_SECONDS` (20s) apart, until
+the queue is empty.
+- `auto_reply.start_fire_all()` / `fire_all_status()`; `fire_all_drafts()`
+  takes `gap`, `limit` (0 = whole queue), `on_progress`.
+- Route returns immediately; a second click returns `started=false`.
+- Progress is on `/api/bot/health` as `fire_all`; the leads page polls it.
+- A dead connection factory clears the flag and reports the error.
+- Tests: `test_fire_all_background.py` (11 tests, incl. pacing, single-flight,
+  uncapped drain, dead-factory recovery).
+
+**Bug — review header shipped as the subject (commit `723966b`).**
+`_stage_draft` writes `[BOT DRAFT REPLY …] To: <address>` as line 1 for the
+review UI, and `fire_lead_draft` treats line 1 as the subject. Every draft
+staged that way went out with the marker and the recipient's address in the
+subject. `_strip_draft_header()` now removes a leading header only.
+Regression test: `test_review_header_never_becomes_the_subject`.
+
+**Data — 285 text drafts restaged as real email drafts.**
+All 257 text drafts were SMS bodies for a channel whose provider campaign is
+inactive (`inactive_campaign`), so they could never send. Restaged the 233 with
+a real address as email drafts (`SUBJECT\nbody`, matching the enrich format);
+52 carry `@lead.local` placeholder addresses and stay unreachable until
+enrichment finds a real address. 20 sent at 08:16 UTC and a further 20 sent by
+hand during verification, all accepted by `smtp.zoho.com`.
+
+**Calls — restored, and the real blocker found.**
+Last night's email pause set `OUTBOUND_CAMPAIGN_ENABLED=0` and
+`OUTBOUND_CAMPAIGN_SCHEDULED=0`. Those flags also arm **outbound AI calling**,
+so the pause silently switched the call campaign off. Both are back to `1`
+and `📞[campaign] daily scheduler started (hour 9 ET)` is in the boot log.
+They were already dialling **0 calls/day** before that:
+- `candidates()` excludes any lead ever present in `bot_calls` or with an
+  outbound `voice` log, so the non-permit pool is exhausted.
+- 842 permit leads are eligible but `cold_calling_allowed()` holds them:
+  `outbound_dnc_scrub` has **0 rows**, and cold calling needs a scrub no older
+  than 31 days. Only 4 inbound-source leads remain, all internal/suppressed.
+- Unlock: `python outbound_campaign.py --import-dnc <scrub file>`, then the 842
+  permit leads become dialable for 31 days.
+- Calling window is 9:00–18:00 ET weekdays (Sat 10:00–16:00). 7am is outside
+  both the app window and the 8am–9pm local TCPA window.
+
+Env changes: `FIRE_ALL_GAP_SECONDS=20`, `FIRE_ALL_MAX=20`, campaign flags `1`,
+`LEAD_AUTO_SEND=1`, `LEAD_SOURCE_AUTO_EMAIL=1`. Backups in
+`/opt/bizstack/backups/`. Deploy `723966b`; `/health` 200; `live_smoke.py`
+94 passed, 0 failed; prod tree clean.
+
+---
+
 ## 2026-12-04 — Session 59: Outbound Email Paused (Review Mode, Drafts Staging)
 
 Owner asked that construction stop sending email tonight only, while still
