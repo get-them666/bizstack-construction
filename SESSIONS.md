@@ -4325,3 +4325,19 @@ SIGNALWIRE_* all set ✓
 **Broom (hosts DB):** checked read-only; no matching test ledger entries found (small ledger, 9 rows, $91.50 income). Owner's "both sites" concern may refer to a different Broom display — not changed.
 
 **No code changes, no deploy.** Temp scripts removed from droplet/container.
+
+---
+
+## 2026-12-07 (cont.) — Deleted fake construction books/source records
+
+**Owner follow-up:** "fix all of this..." (books page still showed test clutter) and "i want all the fake data deleted it is pointless to keep as if it were real / it just confuses accountants".
+
+**Backup:** `/opt/bizstack/backups/construction-fake-cleanup-20261208-030404.sql` (droplet; ledger_entries, ledger_lines, bid_invoices, bid_opportunities, payments, payroll_runs, payroll_lines, bid_costs).
+
+**Deleted from production construction DB (single transaction):**
+- Ledger: removed the 8 test entries + 8 reversals (24,47,48,49,50,51,55,56,57-64) and fake payroll entries 52,53,54, plus 12 empty junk rows (1-12). Kept only the 6 real manual_real_job entries (65-70) for Bid #6713 / #4976.
+- Source records (so rebuild can't resurrect): bid_invoices 3,4,5,7,8,9,10,11; payments 1,2,3,9 (company=construction); payroll_runs 17,18 + payroll_lines; bid_opportunities 18030,18031,18046,18350 and their bid_costs.
+
+**Verified:** trial balance balanced (diff 0), balance sheet balanced, revenue $18,847.00, net $18,847.00. Only two accounts carry balances: 1010 Cash $18,847.00 Dr / 4010 Contract Revenue $18,847.00 Cr. No construction invoices/payments remain; fake bids removed.
+
+**No code changes, no deploy.**
