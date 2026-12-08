@@ -4341,3 +4341,20 @@ SIGNALWIRE_* all set ✓
 **Verified:** trial balance balanced (diff 0), balance sheet balanced, revenue $18,847.00, net $18,847.00. Only two accounts carry balances: 1010 Cash $18,847.00 Dr / 4010 Contract Revenue $18,847.00 Cr. No construction invoices/payments remain; fake bids removed.
 
 **No code changes, no deploy.**
+
+---
+
+## 2026-12-08 (cont.) — Books page made editable on-site
+
+**Owner request:** "NOT SURE WHY YOU MADE A SEPERATE APP..." / "I WAS TALKING ABOUT MAKING IT CHANGEABKE ON THE SITE" — wanted wrong numbers fixable from the website, not only a one-off DB cleanup.
+
+**Code change (minimal):**
+- `templates/construction/books.html`: added per-entry **Reverse** (append-only, auditable) and **Delete** (permanent, for test/junk only) actions in Recent entries, plus error/notice banners.
+- `construction_main.py`: added admin-only `POST /books/entry/{entry_id}/reverse` (calls `ledger.reverse_entry`) and `POST /books/entry/{entry_id}/delete` (deletes entry+lines for company). Passed `error/notice` to books template.
+- Test: `test_books_entry_actions.py` (template has actions; routes registered).
+
+**Gate:** `bash scripts/quality_gate.sh` passed (1472 passed, 40 skipped; 0 pyflakes blocking errors; brand check clean). Targeted template/smoke tests passed.
+
+**Deploy:** commit `3a2fdbc` pushed to `origin/main`; pulled on `/opt/bizstack/construction` (clean tree) and rebuilt/restarted `construction` container. Live smoke: `scripts/live_smoke.py` 94 passed, 0 failed (first run hit startup 502s; rerun after container healthy passed). `/books` returns 401 unauthenticated (protected). Production git status clean.
+
+**Note:** earlier in this session I also did a one-time production DB cleanup (backed up) to remove the fake/test ledger/source records the owner reported; that data fix is already live. The new UI controls are the on-site fix going forward.
