@@ -5617,6 +5617,9 @@ async def books_page(request: Request, as_of: str = "", db=Depends(get_db)):
                  "entries": ledger.entries(db, 25, company=_BID_COMPANY),
                  "pending": ledger_sync.pending(db, company=_BID_COMPANY),
                  "legacy_unposted": [],
+                 "error": request.query_params.get("error", ""),
+                 "notice": request.query_params.get("reversed", "") or request.query_params.get("deleted", ""),
+                 "notice_action": "reversed" if request.query_params.get("reversed") else ("deleted" if request.query_params.get("deleted") else ""),
                  "as_of": as_of, "today": date.today()})
 
 
@@ -5649,6 +5652,46 @@ async def books_rebuild(request: Request, db=Depends(get_db)):
     return RedirectResponse(
         url=f"{back}{sep}rebuilt={result.posted}&queued={result.queued}",
         status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/books/entry/{entry_id}/reverse")
+async def books_reverse_entry(entry_id: int, request: Request, db=Depends(get_db)):
+    """Reverse a wrong/test entry. Append-only correction (never edits the original)."""
+    require_admin(request)
+    try:
+        ledger.reverse_entry(db, entry_id, memo="Reversal — corrected on Books page", company=_BID_COMPANY)
+        db.commit()
+    except Exception as exc:
+        logger.warning("reverse entry failed for %s: %s", entry_id, exc)
+        return RedirectResponse(url="/books?error=" + urllib.parse.quote(str(exc)[:160]),
+                                status_code=status.HTTP_303_SEE_OTHER)
+    back = request.headers.get("referer") or "/books"
+    sep = "&" if "?" in back else "?"
+    return RedirectResponse(url=f"{back}{sep}reversed={entry_id}",
+                            status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/books/entry/{entry_id}/delete")
+async def books_delete_entry(entry_id: int, request: Request, db=Depends(get_db)):
+    """Delete a junk/test entry and its lines. Admin-only cleanup tool."""
+    require_admin(request)
+    try:
+        with db.cursor() as cur:
+            cur.execute("DELETE FROM ledger_lines WHERE entry_id = %s AND EXISTS (SELECT 1 FROM ledger_entries e WHERE e.id = %s AND e.company = %s)", (entry_id, entry_id, _BID_COMPANY))
+            cur.execute("DELETE FROM ledger_entries WHERE id = %s AND company = %s RETURNING id", (entry_id, _BID_COMPANY))
+            row = cur.fetchone()
+        if not row:
+            return RedirectResponse(url="/books?error=" + urllib.parse.quote("Entry not found"),
+                                    status_code=status.HTTP_303_SEE_OTHER)
+        db.commit()
+    except Exception as exc:
+        logger.warning("delete entry failed for %s: %s", entry_id, exc)
+        return RedirectResponse(url="/books?error=" + urllib.parse.quote(str(exc)[:160]),
+                                status_code=status.HTTP_303_SEE_OTHER)
+    back = request.headers.get("referer") or "/books"
+    sep = "&" if "?" in back else "?"
+    return RedirectResponse(url=f"{back}{sep}deleted={entry_id}",
+                            status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.get("/books/jobs/{bid_id}", response_class=HTMLResponse)

@@ -24,6 +24,15 @@
             <a href="#journal" class="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:border-indigo-300">Journal</a>
         </div>
 
+        {% if error %}
+        <div class="mb-6 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold">{{ error }}</div>
+        {% endif %}
+        {% if notice %}
+        <div class="mb-6 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold">
+            Entry #{{ notice }} {{ notice_action }}.
+        </div>
+        {% endif %}
+
 
         {% if tb.balanced and bs.balanced and not pending %}
         <div class="mb-6 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold">
@@ -326,7 +335,8 @@
                         <th class="py-1 pr-3 font-semibold">Date</th>
                         <th class="py-1 pr-3 font-semibold">Source</th>
                         <th class="py-1 pr-3 font-semibold">Memo</th>
-                        <th class="py-1 text-right font-semibold">Amount</th>
+                        <th class="py-1 pr-3 text-right font-semibold">Amount</th>
+                        <th class="py-1 text-right font-semibold">Actions</th>
                     </tr></thead>
                     <tbody>
                     {% for e in entries %}
@@ -335,7 +345,17 @@
                         <td class="py-1.5 pr-3 text-slate-600">{{ e.entry_date }}</td>
                         <td class="py-1.5 pr-3 font-mono text-slate-500">{{ e.source_type or '—' }}</td>
                         <td class="py-1.5 pr-3 text-slate-600">{{ (e.memo or '')[:70] }}</td>
-                        <td class="py-1.5 text-right font-mono text-slate-800">${{ "{:,.2f}".format(e.amount) }}</td>
+                        <td class="py-1.5 pr-3 text-right font-mono text-slate-800">${{ "{:,.2f}".format(e.amount) }}</td>
+                        <td class="py-1.5 text-right">
+                            <div class="flex items-center justify-end gap-2">
+                                <form method="post" action="/books/entry/{{ e.id }}/reverse" onsubmit="return confirm('Reverse this entry? This posts an offsetting reversal entry (safe, auditable).');">
+                                    <button type="submit" class="text-[11px] font-semibold text-amber-700 hover:text-amber-900">Reverse</button>
+                                </form>
+                                <form method="post" action="/books/entry/{{ e.id }}/delete" onsubmit="return confirm('Delete this entry permanently? Use this only for test/junk entries. This cannot be undone.');">
+                                    <button type="submit" class="text-[11px] font-semibold text-rose-600 hover:text-rose-800">Delete</button>
+                                </form>
+                            </div>
+                        </td>
                     </tr>
                     {% endfor %}
                     </tbody>
@@ -343,7 +363,7 @@
             </div>
             <p class="text-xs text-slate-400 mt-3">
                 Entries are never edited. A correction is a reversal, which is what an auditor expects
-                to see and what makes a mistake traceable later.
+                to see and what makes a mistake traceable later. Use Delete only for test/junk entries that should not exist.
             </p>
         </div>
         {% endif %}
