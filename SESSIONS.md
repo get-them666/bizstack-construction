@@ -4297,3 +4297,31 @@ SIGNALWIRE_* all set ✓
 6. **Verify brand phone isolation** — Broom = 908-7121, Construction = 846-9275, never mix them
 7. **Test suppression before sending** — Every outbound email/SMS must pass suppression.py checks
 8. **Log everything to comms_logs** — Every inbound/outbound communication must be auditable
+
+---
+
+## 2026-12-07 — Production Books Data Correction (Construction)
+
+**Owner request:** "books this year those numbers are wrong on both sites in fact there has only been 18,847.00 made this year" / "most of those were tests..." / "that never got taken off" / confirmed "yes, do it" to reverse listed test entries and post the two real jobs.
+
+**Backup (before any change):** `/opt/bizstack/backups/construction-ledger-20261208-025348.sql` on droplet (ledger_entries + ledger_lines, construction DB).
+
+**Reversed (append-only reversal entries, not deletes) — construction DB, company=construction:**
+- 24 / JE-2026-HIST-001 ($521,300 revenue + $446,110.70 payroll accrual + $2,189.30 materials, owner_historical_summary test)
+- 47 / JE-2026-000014 INV-2026-0004 $48,915.00 Hilton Garden Inn - Town Center
+- 48 / JE-2026-000015 INV-2026-0005 $8,694.00 VEG | ER for Pets - Virginia Beach, VA
+- 55 / JE-2026-000022 payment for INV-2026-0005 $8,694.00
+- 49 / JE-2026-000016 INV-2026-0007 $777.56 Hallway, Runner and Bathroom Renovation
+- 50 / JE-2026-000017 INV-2026-0008 $5,400.00 Harbor Rd Restaurant Rehab
+- 51 / JE-2026-000018 deposit $700.00 (payment-9, test flow)
+- 56 / JE-2026-000023 INV-2026-0009 $43,623.81 VEG | ER for Pets (Embree)
+
+**Posted real jobs (Dr 1010 Cash / Cr 4010 Contract Revenue, source_type=manual_real_job):**
+- Bid #6713 (other site) Virginia Beach VA bathroom renovation, $9,700.00 total (30/40/30): $2,910.00 2026-09-04, $3,880.00 2026-09-07, $2,910.00 2026-09-13.
+- Bid #4976 (other site) Virginia Beach VA bathroom renovation, $9,147.00 total (30/40/30): $2,744.10 2026-10-08, $3,658.80 2026-10-14, $2,744.10 2026-10-17.
+
+**Result (verified in production DB):** 2026 revenue = **$18,847.00** (4010 Contract Revenue). 2026 net = $16,447.00 (remaining payroll entries 52/53/54 were not touched; owner only identified revenue test entries).
+
+**Broom (hosts DB):** checked read-only; no matching test ledger entries found (small ledger, 9 rows, $91.50 income). Owner's "both sites" concern may refer to a different Broom display — not changed.
+
+**No code changes, no deploy.** Temp scripts removed from droplet/container.
