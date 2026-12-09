@@ -356,7 +356,6 @@
         {% endif %}
 
         {# ── Recent entries ───────────────────────────────────────────────── #}
-        {% if entries %}
         <div class="bg-white rounded-2xl border border-slate-200 p-5 mt-6" id="journal">
             <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
                 <p class="text-sm font-bold text-slate-900">Recent entries</p>
@@ -365,6 +364,7 @@
                     + Add entry
                 </a>
             </div>
+            {% if entries %}
             <div class="overflow-x-auto">
                 <table class="w-full text-xs">
                     <thead><tr class="text-left text-slate-400 uppercase tracking-wide">
@@ -399,13 +399,15 @@
                     </tbody>
                 </table>
             </div>
+            {% else %}
+            <p class="text-sm text-slate-400 py-4">No entries yet. Add the first one above.</p>
+            {% endif %}
             <p class="text-xs text-slate-400 mt-3">
                 Edit changes an entry in place. Reverse is the audit-safe correction: it leaves the
                 original mistake visible and posts an offsetting entry. Use Delete only for test/junk
                 entries that should not exist.
             </p>
         </div>
-        {% endif %}
 
     </div>
 </section>

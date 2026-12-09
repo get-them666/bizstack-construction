@@ -5723,8 +5723,8 @@ def _book_entry_date(raw) -> date:
 
 def _book_entry_response(request: Request, *, entry=None, lines=None, entry_date=None,
                          memo: str = "", error: str = "", status_code: int = 200):
-    if lines is None:
-        lines = (_book_lines_for_editor(entry.get("lines")) if entry else
+    if not lines:
+        lines = (_book_lines_for_editor(entry.get("lines")) if entry and entry.get("lines") else
                  [{"account": "1010", "description": "", "debit": "", "credit": "", "bid_id": ""},
                   {"account": "4010", "description": "", "debit": "", "credit": "", "bid_id": ""}])
     if entry_date is None:
