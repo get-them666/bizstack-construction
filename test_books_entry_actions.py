@@ -12,6 +12,10 @@ def test_books_template_has_entry_actions():
     assert ">Delete<" in html
     assert "confirm('Reverse this entry?" in html
     assert "confirm('Delete this entry permanently?" in html
+    # Phones must get the card list; the wide table is desktop-only, otherwise
+    # the row buttons sit off the right edge of a 390px screen.
+    assert 'class="hidden md:block overflow-x-auto"' in html
+    assert 'class="md:hidden space-y-3"' in html
 
 
 def test_entry_form_has_add_and_edit_controls():
@@ -23,6 +27,11 @@ def test_entry_form_has_add_and_edit_controls():
     assert 'id="addLine"' in html
     assert "Save entry" in html
     assert "/books/entry/{{ entry.id }}/delete" in html
+    # The line editor is a responsive grid, not a fixed-width table: at 390px
+    # the old table pushed the debit/credit inputs off-screen.
+    assert 'id="lineRows" class="space-y-3 md:space-y-0"' in html
+    assert "<table" not in html
+    assert "md:hidden block text-[11px] font-semibold text-slate-500 mb-1" in html
 
 
 def test_books_routes_registered():

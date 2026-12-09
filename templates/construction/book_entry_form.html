@@ -45,52 +45,51 @@
                 </div>
             </div>
 
-            <div class="bg-white rounded-2xl border border-slate-200 p-5">
-                <div class="overflow-x-auto">
-                    <table class="w-full text-xs">
-                        <thead>
-                            <tr class="text-left text-slate-400 uppercase tracking-wide">
-                                <th class="py-1 pr-2 font-semibold min-w-[12rem]">Account</th>
-                                <th class="py-1 pr-2 font-semibold min-w-[12rem]">Line description</th>
-                                <th class="py-1 pr-2 font-semibold w-28">Debit</th>
-                                <th class="py-1 pr-2 font-semibold w-28">Credit</th>
-                                <th class="py-1 w-8"></th>
-                            </tr>
-                        </thead>
-                        <tbody id="lineRows">
-                        {% for line in lines %}
-                            <tr class="line-row border-t border-slate-100">
-                                <td class="py-1.5 pr-2">
-                                    <select name="account" class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
-                                        {% for code, name, type in accounts %}
-                                        <option value="{{ code }}" {% if line.account == code %}selected{% endif %}>{{ code }} — {{ name }}</option>
-                                        {% endfor %}
-                                    </select>
-                                </td>
-                                <td class="py-1.5 pr-2">
-                                    <input name="description" value="{{ line.description or '' }}"
-                                           placeholder="Optional"
-                                           class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
-                                </td>
-                                <td class="py-1.5 pr-2">
-                                    <input name="debit" value="{{ line.debit or '' }}" inputmode="decimal"
-                                           placeholder="0.00"
-                                           class="debit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
-                                </td>
-                                <td class="py-1.5 pr-2">
-                                    <input name="credit" value="{{ line.credit or '' }}" inputmode="decimal"
-                                           placeholder="0.00"
-                                           class="credit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
-                                </td>
-                                <td class="py-1.5 text-right">
-                                    <input type="hidden" name="bid_id" value="{{ line.bid_id or '' }}">
-                                    <button type="button" class="remove-line text-slate-400 hover:text-rose-600 text-lg leading-none"
-                                            title="Remove this line">&times;</button>
-                                </td>
-                            </tr>
-                        {% endfor %}
-                        </tbody>
-                    </table>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
+                <div class="hidden md:grid md:grid-cols-12 gap-2 pb-1 text-[11px] text-slate-400 uppercase tracking-wide">
+                    <div class="md:col-span-4 font-semibold">Account</div>
+                    <div class="md:col-span-4 font-semibold">Line description</div>
+                    <div class="md:col-span-2 font-semibold">Debit</div>
+                    <div class="md:col-span-1 font-semibold">Credit</div>
+                    <div class="md:col-span-1"></div>
+                </div>
+
+                <div id="lineRows" class="space-y-3 md:space-y-0">
+                {% for line in lines %}
+                    <div class="line-row grid grid-cols-12 gap-2 rounded-xl border border-slate-200 p-3 md:rounded-none md:border-0 md:border-t md:border-slate-100 md:p-0 md:py-1.5 md:items-center">
+                        <label class="col-span-12 md:col-span-4 min-w-0">
+                            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Account</span>
+                            <select name="account" class="w-full min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
+                                {% for code, name, type in accounts %}
+                                <option value="{{ code }}" {% if line.account == code %}selected{% endif %}>{{ code }} — {{ name }}</option>
+                                {% endfor %}
+                            </select>
+                        </label>
+                        <label class="col-span-12 md:col-span-4 min-w-0">
+                            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Description</span>
+                            <input name="description" value="{{ line.description or '' }}"
+                                   placeholder="Optional"
+                                   class="w-full min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
+                        </label>
+                        <label class="col-span-5 md:col-span-2 min-w-0">
+                            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Debit</span>
+                            <input name="debit" value="{{ line.debit or '' }}" inputmode="decimal"
+                                   placeholder="0.00"
+                                   class="debit-input w-full min-w-0 text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
+                        </label>
+                        <label class="col-span-5 md:col-span-1 min-w-0">
+                            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Credit</span>
+                            <input name="credit" value="{{ line.credit or '' }}" inputmode="decimal"
+                                   placeholder="0.00"
+                                   class="credit-input w-full min-w-0 text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
+                        </label>
+                        <div class="col-span-2 md:col-span-1 flex items-end md:items-center justify-end pb-1 md:pb-0">
+                            <input type="hidden" name="bid_id" value="{{ line.bid_id or '' }}">
+                            <button type="button" class="remove-line w-9 h-9 md:w-auto md:h-auto rounded-lg bg-slate-50 md:bg-transparent text-slate-400 hover:text-rose-600 text-lg leading-none"
+                                    title="Remove this line">&times;</button>
+                        </div>
+                    </div>
+                {% endfor %}
                 </div>
 
                 <div class="flex flex-wrap items-center justify-between gap-3 mt-4">
@@ -123,32 +122,36 @@
 </section>
 
 <template id="lineTemplate">
-    <tr class="line-row border-t border-slate-100">
-        <td class="py-1.5 pr-2">
-            <select name="account" class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
+    <div class="line-row grid grid-cols-12 gap-2 rounded-xl border border-slate-200 p-3 md:rounded-none md:border-0 md:border-t md:border-slate-100 md:p-0 md:py-1.5 md:items-center">
+        <label class="col-span-12 md:col-span-4 min-w-0">
+            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Account</span>
+            <select name="account" class="w-full min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
                 {% for code, name, type in accounts %}
                 <option value="{{ code }}">{{ code }} — {{ name }}</option>
                 {% endfor %}
             </select>
-        </td>
-        <td class="py-1.5 pr-2">
+        </label>
+        <label class="col-span-12 md:col-span-4 min-w-0">
+            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Description</span>
             <input name="description" placeholder="Optional"
-                   class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
-        </td>
-        <td class="py-1.5 pr-2">
+                   class="w-full min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
+        </label>
+        <label class="col-span-5 md:col-span-2 min-w-0">
+            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Debit</span>
             <input name="debit" inputmode="decimal" placeholder="0.00"
-                   class="debit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
-        </td>
-        <td class="py-1.5 pr-2">
+                   class="debit-input w-full min-w-0 text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
+        </label>
+        <label class="col-span-5 md:col-span-1 min-w-0">
+            <span class="md:hidden block text-[11px] font-semibold text-slate-500 mb-1">Credit</span>
             <input name="credit" inputmode="decimal" placeholder="0.00"
-                   class="credit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
-        </td>
-        <td class="py-1.5 text-right">
+                   class="credit-input w-full min-w-0 text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-2 md:py-1.5">
+        </label>
+        <div class="col-span-2 md:col-span-1 flex items-end md:items-center justify-end pb-1 md:pb-0">
             <input type="hidden" name="bid_id" value="">
-            <button type="button" class="remove-line text-slate-400 hover:text-rose-600 text-lg leading-none"
+            <button type="button" class="remove-line w-9 h-9 md:w-auto md:h-auto rounded-lg bg-slate-50 md:bg-transparent text-slate-400 hover:text-rose-600 text-lg leading-none"
                     title="Remove this line">&times;</button>
-        </td>
-    </tr>
+        </div>
+    </div>
 </template>
 
 <script>
