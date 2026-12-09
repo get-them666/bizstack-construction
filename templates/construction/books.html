@@ -13,7 +13,13 @@
                     Every figure below is a balanced journal entry. Nothing here is a typed-in total.
                 </p>
             </div>
-            <a href="/bids" class="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl">← Bids</a>
+            <div class="flex flex-wrap items-center gap-2">
+                <a href="/books/entry/new"
+                   class="px-4 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl">
+                    + Add entry
+                </a>
+                <a href="/bids" class="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl">← Bids</a>
+            </div>
         </div>
 
         {# ── Section navigation: one page, four jobs ───────────────────────── #}
@@ -384,13 +390,13 @@
                         <td class="py-1.5 pr-3 text-slate-600">{{ (e.memo or '')[:70] }}</td>
                         <td class="py-1.5 pr-3 text-right font-mono text-slate-800">${{ "{:,.2f}".format(e.amount) }}</td>
                         <td class="py-1.5 text-right">
-                            <div class="flex items-center justify-end gap-2">
-                                <a href="/books/entry/{{ e.id }}/edit" class="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900">Edit</a>
+                            <div class="flex items-center justify-end gap-1.5">
+                                <a href="/books/entry/{{ e.id }}/edit" class="px-2 py-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md">Edit</a>
                                 <form method="post" action="/books/entry/{{ e.id }}/reverse" onsubmit="return confirm('Reverse this entry? This posts an offsetting reversal entry (safe, auditable).');">
-                                    <button type="submit" class="text-[11px] font-semibold text-amber-700 hover:text-amber-900">Reverse</button>
+                                    <button type="submit" class="px-2 py-1 text-[11px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-md">Reverse</button>
                                 </form>
                                 <form method="post" action="/books/entry/{{ e.id }}/delete" onsubmit="return confirm('Delete this entry permanently? Use this only for test/junk entries. This cannot be undone.');">
-                                    <button type="submit" class="text-[11px] font-semibold text-rose-600 hover:text-rose-800">Delete</button>
+                                    <button type="submit" class="px-2 py-1 text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-md">Delete</button>
                                 </form>
                             </div>
                         </td>
