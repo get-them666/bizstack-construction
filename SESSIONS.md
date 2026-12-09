@@ -4382,3 +4382,25 @@ SIGNALWIRE_* all set ✓
 **Verification:** `bash scripts/quality_gate.sh` passed (1481 passed, 40 skipped; 0 blocking pyflakes; brand check clean). Local UI smoke covered add → edit → unbalanced rejection, PDF/ZIP generation, and the Books page render with no console errors.
 
 **Deploy:** commit `bb7ba2c` pushed to `origin/main`; pulled on `/opt/bizstack/construction` (clean tree), rebuilt and recreated `construction` container. Live smoke: 94 passed, 0 failed. `/books`, `/books/entry/new`, `/books/entry/1/edit`, `/books/tax-export.zip` and `/books/tax-export.pdf` all return 401 unauthenticated as expected.
+
+---
+
+## 2026-12-08 (cont.) — Books edit works on a phone
+
+**Owner report:** "yeah still cant edit dawg" — Edit worked on desktop, but the controls and form were unusable on a phone.
+
+**Root cause:** the Books page used a wide table for Recent entries, so the Edit/Reverse/Delete buttons sat outside a 390px viewport (first Edit measured at `x=414.8`). The entry form had the same problem: a fixed-width table pushed the debit/credit inputs off-screen (`x=422`). Routes and permissions were fine.
+
+**Code change:**
+- `templates/construction/books.html`: the desktop table is now `hidden md:block`; phones get a `md:hidden` card per entry with date, source, memo, amount and full-width Edit/Reverse/Delete buttons.
+- `templates/construction/book_entry_form.html`: the line editor is a responsive 12-column grid instead of a table. On phones each line is a card with visible Account/Description/Debit/Credit labels; on `md+` it is a compact row. The add-line template matches.
+- `static/css/tailwind.css`: rebuilt with `npm run css`. The committed sheet was missing the `md:*` utilities the new markup uses (`md:hidden`, `md:block`, `md:grid-cols-12`, etc.), so without the rebuild the responsive rules would not exist in production.
+- `test_books_entry_actions.py`: regression assertions for the mobile card list and grid form.
+
+**Verification (local, 390px Playwright):** no horizontal overflow (`scrollWidth 390`); the mobile card Edit is at `x=50` and opens `/books/entry/4/edit`; date, account, description, debit, credit and Save are all inside the viewport; an edit saved to `/books?updated=4`; `+ Add entry` saved a new entry; add-line/remove-line work; no console errors. Desktop table still renders at 1440px.
+
+**Gate:** `bash scripts/quality_gate.sh` passed (1481 passed, 40 skipped; 0 blocking pyflakes; brand check clean).
+
+**Deploy:** commit `66d69d2` pushed to `origin/main`; pulled on `/opt/bizstack/construction` (clean tree), rebuilt and recreated `construction`. Live smoke: 94 passed, 0 failed.
+
+**Live 390px check:** mobile cards 6, desktop table hidden, first Edit at `x=50` (was `x=414.8`) and opens `/books/entry/70/edit`; debit `x=46`, credit `x=173.5`, Save `x=250.5`, form `scrollWidth 390`, no console errors.
