@@ -4358,3 +4358,27 @@ SIGNALWIRE_* all set ✓
 **Deploy:** commit `3a2fdbc` pushed to `origin/main`; pulled on `/opt/bizstack/construction` (clean tree) and rebuilt/restarted `construction` container. Live smoke: `scripts/live_smoke.py` 94 passed, 0 failed (first run hit startup 502s; rerun after container healthy passed). `/books` returns 401 unauthenticated (protected). Production git status clean.
 
 **Note:** earlier in this session I also did a one-time production DB cleanup (backed up) to remove the fake/test ledger/source records the owner reported; that data fix is already live. The new UI controls are the on-site fix going forward.
+
+---
+
+## 2026-12-08 (cont.) — Books: add/edit journal entries + TurboTax tax package
+
+**Owner request:** "can we make this so i can add delete and edit things" and "i need to alsohave a way to to upload infor to turbo tax" — on the construction site, not a separate app.
+
+**Books page now supports full entry management:**
+- `+ Add entry` opens a two-line journal entry form; `+ Add line` handles multi-line entries.
+- `Edit` on every recent entry opens the same form with the posted lines loaded.
+- Debits must equal credits; the form shows the difference live and the server refuses an unbalanced save.
+- `Delete` remains available (with confirmation) for test/junk entries; `Reverse` remains the audit-safe correction.
+- `ledger.get_entry()` / `ledger.update_entry()` centralise the validation so an edit follows the same integer-cent and balanced-entry rules as a new post.
+
+**Tax package for TurboTax:**
+- `tax_export.py` builds a year-end package from the same `ledger.income_statement` figures the Books page uses.
+- `/books/tax-export.zip` downloads `schedule-c-summary.csv`, `ledger-detail.csv`, `tax-package.pdf`, and a `README.txt` with TurboTax instructions.
+- The summary maps every chart account to its Schedule C line (gross receipts, supplies, contract labor, insurance, etc.).
+- The PDF can be uploaded to TurboTax Full Service or handed to a preparer; TurboTax does not accept a raw general ledger, so the README states that plainly.
+- Individual `.csv` and `.pdf` routes are available for anyone who only wants one file.
+
+**Verification:** `bash scripts/quality_gate.sh` passed (1481 passed, 40 skipped; 0 blocking pyflakes; brand check clean). Local UI smoke covered add → edit → unbalanced rejection, PDF/ZIP generation, and the Books page render with no console errors.
+
+**Deploy:** commit `bb7ba2c` pushed to `origin/main`; pulled on `/opt/bizstack/construction` (clean tree), rebuilt and recreated `construction` container. Live smoke: 94 passed, 0 failed. `/books`, `/books/entry/new`, `/books/entry/1/edit`, `/books/tax-export.zip` and `/books/tax-export.pdf` all return 401 unauthenticated as expected.
