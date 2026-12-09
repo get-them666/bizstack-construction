@@ -92,6 +92,7 @@ import supplier_prices
 import ledger
 import ledger_sync
 import ledger_bridge
+import tax_export
 import funding_referrals
 import bid_opportunities
 import bid_sources
@@ -5608,6 +5609,7 @@ async def books_page(request: Request, as_of: str = "", db=Depends(get_db)):
     tb = ledger.trial_balance(db, as_of=as_of or None, company=_BID_COMPANY)
     bs = ledger.balance_sheet(db, as_of=as_of or None, company=_BID_COMPANY)
     ist = ledger.income_statement(db, company=_BID_COMPANY)
+    tax_years = _books_tax_years(db)
     return templates.TemplateResponse(
         request=request, name="books.html",
         context={"tb": tb, "bs": bs, "is": ist,
@@ -5617,10 +5619,239 @@ async def books_page(request: Request, as_of: str = "", db=Depends(get_db)):
                  "entries": ledger.entries(db, 25, company=_BID_COMPANY),
                  "pending": ledger_sync.pending(db, company=_BID_COMPANY),
                  "legacy_unposted": [],
+                 "tax_years": tax_years,
+                 "tax_year": date.today().year,
                  "error": request.query_params.get("error", ""),
-                 "notice": request.query_params.get("reversed", "") or request.query_params.get("deleted", ""),
-                 "notice_action": "reversed" if request.query_params.get("reversed") else ("deleted" if request.query_params.get("deleted") else ""),
+                 "notice": (request.query_params.get("saved", "")
+                            or request.query_params.get("updated", "")
+                            or request.query_params.get("reversed", "")
+                            or request.query_params.get("deleted", "")),
+                 "notice_action": ("saved" if request.query_params.get("saved")
+                                   else "updated" if request.query_params.get("updated")
+                                   else "reversed" if request.query_params.get("reversed")
+                                   else "deleted" if request.query_params.get("deleted")
+                                   else ""),
                  "as_of": as_of, "today": date.today()})
+
+
+def _books_tax_years(db) -> list[int]:
+    """Years that actually have posted activity, plus the current year."""
+    with db.cursor() as cur:
+        cur.execute("""
+            SELECT DISTINCT EXTRACT(YEAR FROM e.entry_date)::int AS y
+            FROM ledger_entries e
+            WHERE e.company = %s
+              AND EXISTS (SELECT 1 FROM ledger_lines l WHERE l.entry_id = e.id)
+            ORDER BY y DESC
+        """, (_BID_COMPANY,))
+        years = [int(r["y"]) for r in cur.fetchall() if r["y"] is not None]
+    current = date.today().year
+    if current not in years:
+        years.insert(0, current)
+    return years
+
+
+def _book_money_input(cents) -> str:
+    return f"{(int(cents or 0) / 100):.2f}" if cents else ""
+
+
+def _book_lines_for_editor(lines) -> list[dict]:
+    """Normalise DB rows or submitted form lines for the entry form."""
+    out = []
+    for line in lines or []:
+        if "account_code" in line:
+            out.append({
+                "account": line.get("account_code") or "",
+                "description": line.get("description") or "",
+                "debit": _book_money_input(line.get("debit_cents")),
+                "credit": _book_money_input(line.get("credit_cents")),
+                "bid_id": line.get("bid_id") or "",
+            })
+        else:
+            out.append({
+                "account": line.get("account") or "",
+                "description": line.get("description") or "",
+                "debit": str(line.get("debit") or ""),
+                "credit": str(line.get("credit") or ""),
+                "bid_id": line.get("bid_id") or "",
+            })
+    return out
+
+
+def _book_form_rows(form) -> list[dict]:
+    """Read the repeated line rows without judging them (for redisplay)."""
+    accounts = form.getlist("account")
+    descriptions = form.getlist("description")
+    debits = form.getlist("debit")
+    credits = form.getlist("credit")
+    bid_ids = form.getlist("bid_id")
+    rows = []
+    for i, account in enumerate(accounts):
+        description = str(descriptions[i] if i < len(descriptions) else "").strip()
+        debit = str(debits[i] if i < len(debits) else "").strip()
+        credit = str(credits[i] if i < len(credits) else "").strip()
+        bid_id = str(bid_ids[i] if i < len(bid_ids) else "").strip()
+        if not (str(account).strip() or description or debit or credit):
+            continue
+        rows.append({"account": str(account).strip(), "description": description,
+                     "debit": debit, "credit": credit, "bid_id": bid_id or None})
+    return rows
+
+
+def _book_lines_from_form(form) -> list[dict]:
+    """Validate the repeated line rows. Empty rows are ignored, not saved."""
+    lines = _book_form_rows(form)
+    for i, line in enumerate(lines):
+        if not line["account"]:
+            raise ledger.LedgerError(f"Line {i + 1}: choose an account.")
+        if not line["debit"] and not line["credit"]:
+            raise ledger.LedgerError(f"Line {i + 1}: enter a debit or a credit.")
+    if not lines:
+        raise ledger.LedgerError("Add at least one line.")
+    return lines
+
+
+def _book_entry_date(raw) -> date:
+    text = str(raw or "").strip()
+    if not text:
+        raise ledger.LedgerError("Entry date is required.")
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise ledger.LedgerError("Entry date is not a valid date.") from None
+
+
+def _book_entry_response(request: Request, *, entry=None, lines=None, entry_date=None,
+                         memo: str = "", error: str = "", status_code: int = 200):
+    if lines is None:
+        lines = (_book_lines_for_editor(entry.get("lines")) if entry else
+                 [{"account": "1010", "description": "", "debit": "", "credit": "", "bid_id": ""},
+                  {"account": "4010", "description": "", "debit": "", "credit": "", "bid_id": ""}])
+    if entry_date is None:
+        entry_date = (entry["entry_date"].isoformat() if entry and entry.get("entry_date")
+                      else date.today().isoformat())
+    if not memo and entry:
+        memo = entry.get("memo") or ""
+    action = f"/books/entry/{entry['id']}/edit" if entry else "/books/entry/new"
+    return templates.TemplateResponse(
+        request=request, name="book_entry_form.html",
+        context={"entry": entry, "lines": lines, "entry_date": entry_date,
+                 "memo": memo, "action": action, "accounts": ledger.CHART,
+                 "error": error, "today": date.today()},
+        status_code=status_code)
+
+
+@app.get("/books/entry/new", response_class=HTMLResponse)
+async def books_entry_new(request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    return _book_entry_response(request)
+
+
+@app.post("/books/entry/new")
+async def books_entry_new_post(request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    form = await request.form()
+    try:
+        lines = _book_lines_from_form(form)
+        result = ledger.post(
+            db, lines, entry_date=_book_entry_date(form.get("entry_date")),
+            memo=str(form.get("memo") or ""), source_type="manual_entry",
+            company=_BID_COMPANY)
+    except (ledger.LedgerError, ValueError) as exc:
+        return _book_entry_response(
+            request, lines=_book_lines_for_editor(_book_form_rows(form)),
+            entry_date=form.get("entry_date"), memo=str(form.get("memo") or ""),
+            error=str(exc), status_code=400)
+    return RedirectResponse(url=f"/books?saved={result['entry_id']}",
+                            status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.get("/books/entry/{entry_id}/edit", response_class=HTMLResponse)
+async def books_entry_edit(entry_id: int, request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    entry = ledger.get_entry(db, entry_id, company=_BID_COMPANY)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    return _book_entry_response(request, entry=entry)
+
+
+@app.post("/books/entry/{entry_id}/edit")
+async def books_entry_edit_post(entry_id: int, request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    entry = ledger.get_entry(db, entry_id, company=_BID_COMPANY)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    form = await request.form()
+    try:
+        lines = _book_lines_from_form(form)
+        ledger.update_entry(
+            db, entry_id, lines,
+            entry_date=_book_entry_date(form.get("entry_date")),
+            memo=str(form.get("memo") or ""), company=_BID_COMPANY)
+    except (ledger.LedgerError, ValueError) as exc:
+        return _book_entry_response(
+            request, entry=entry, lines=_book_lines_for_editor(_book_form_rows(form)),
+            entry_date=form.get("entry_date"), memo=str(form.get("memo") or ""),
+            error=str(exc), status_code=400)
+    return RedirectResponse(url=f"/books?updated={entry_id}",
+                            status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _book_tax_year(raw) -> int:
+    try:
+        year = int(raw or 0)
+    except (TypeError, ValueError):
+        year = 0
+    return year if 2000 <= year <= 2100 else date.today().year
+
+
+def _book_tax_package(db, raw_year):
+    year = _book_tax_year(raw_year)
+    rows = tax_export.summary_rows(db, year, company=_BID_COMPANY)
+    detail = tax_export.detail_rows(db, year, company=_BID_COMPANY)
+    return year, rows, detail
+
+
+@app.get("/books/tax-export.zip")
+async def books_tax_export_zip(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, rows, detail = _book_tax_package(db, year)
+    payload = tax_export.package_zip(rows, detail, tax_year)
+    return Response(content=payload, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="buildstack-{tax_year}-tax-package.zip"'})
+
+
+@app.get("/books/tax-export.csv")
+async def books_tax_export_csv(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, rows, _detail = _book_tax_package(db, year)
+    return Response(content=tax_export.summary_csv(rows, tax_year), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="buildstack-{tax_year}-schedule-c.csv"'})
+
+
+@app.get("/books/tax-export-detail.csv")
+async def books_tax_export_detail_csv(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, _rows, detail = _book_tax_package(db, year)
+    return Response(content=tax_export.detail_csv(detail, tax_year), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="buildstack-{tax_year}-ledger-detail.csv"'})
+
+
+@app.get("/books/tax-export.pdf")
+async def books_tax_export_pdf(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, rows, detail = _book_tax_package(db, year)
+    payload = tax_export.package_pdf(rows, detail, tax_year)
+    return Response(content=payload, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="buildstack-{tax_year}-tax-package.pdf"'})
 
 
 @app.post("/books/retry")

@@ -1,0 +1,196 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit" if entry else "Add" }} journal entry | Books{% endblock %}
+
+{% block content %}
+<section class="bg-slate-50 min-h-screen py-8">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
+
+        <a href="/books" class="text-sm font-semibold text-indigo-600 hover:text-indigo-700">&larr; Books</a>
+
+        <div class="mt-4 mb-6">
+            <p class="text-sm font-bold text-indigo-600 uppercase tracking-widest">Accounting</p>
+            <h1 class="text-3xl font-black tracking-tight text-slate-900">
+                {% if entry %}Edit {{ entry.entry_no }}{% else %}Add journal entry{% endif %}
+            </h1>
+            <p class="text-sm text-slate-500 mt-1">
+                Every entry must balance: total debits equal total credits. Nothing is saved until it does.
+            </p>
+        </div>
+
+        {% if error %}
+        <div class="mb-6 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold">
+            {{ error }}
+        </div>
+        {% endif %}
+
+        {% if entry and entry.source_type and entry.source_type not in ('manual', 'manual_entry') %}
+        <div class="mb-6 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+            <span class="font-bold">This entry came from {{ entry.source_type }}.</span>
+            Editing it changes the books only; the source record will still show the old amount.
+            Use <span class="font-semibold">Reverse</span> on the Books page if you want an audit-safe correction.
+        </div>
+        {% endif %}
+
+        <form method="post" action="{{ action }}">
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 mb-4">
+                <div class="grid gap-4 sm:grid-cols-3">
+                    <label class="text-xs font-semibold text-slate-600">Entry date
+                        <input name="entry_date" type="date" required value="{{ entry_date }}"
+                               class="mt-1 block w-full text-sm border border-slate-200 rounded-lg px-3 py-2">
+                    </label>
+                    <label class="text-xs font-semibold text-slate-600 sm:col-span-2">Memo
+                        <input name="memo" value="{{ memo }}" placeholder="What this entry is for"
+                               class="mt-1 block w-full text-sm border border-slate-200 rounded-lg px-3 py-2">
+                    </label>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-xs">
+                        <thead>
+                            <tr class="text-left text-slate-400 uppercase tracking-wide">
+                                <th class="py-1 pr-2 font-semibold min-w-[12rem]">Account</th>
+                                <th class="py-1 pr-2 font-semibold min-w-[12rem]">Line description</th>
+                                <th class="py-1 pr-2 font-semibold w-28">Debit</th>
+                                <th class="py-1 pr-2 font-semibold w-28">Credit</th>
+                                <th class="py-1 w-8"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="lineRows">
+                        {% for line in lines %}
+                            <tr class="line-row border-t border-slate-100">
+                                <td class="py-1.5 pr-2">
+                                    <select name="account" class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
+                                        {% for code, name, type in accounts %}
+                                        <option value="{{ code }}" {% if line.account == code %}selected{% endif %}>{{ code }} — {{ name }}</option>
+                                        {% endfor %}
+                                    </select>
+                                </td>
+                                <td class="py-1.5 pr-2">
+                                    <input name="description" value="{{ line.description or '' }}"
+                                           placeholder="Optional"
+                                           class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
+                                </td>
+                                <td class="py-1.5 pr-2">
+                                    <input name="debit" value="{{ line.debit or '' }}" inputmode="decimal"
+                                           placeholder="0.00"
+                                           class="debit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
+                                </td>
+                                <td class="py-1.5 pr-2">
+                                    <input name="credit" value="{{ line.credit or '' }}" inputmode="decimal"
+                                           placeholder="0.00"
+                                           class="credit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
+                                </td>
+                                <td class="py-1.5 text-right">
+                                    <input type="hidden" name="bid_id" value="{{ line.bid_id or '' }}">
+                                    <button type="button" class="remove-line text-slate-400 hover:text-rose-600 text-lg leading-none"
+                                            title="Remove this line">&times;</button>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 mt-4">
+                    <button type="button" id="addLine"
+                            class="px-3 py-2 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg">
+                        + Add line
+                    </button>
+                    <p id="balanceHint" class="text-xs font-semibold text-slate-400">Debits must equal credits.</p>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-end gap-3 mt-6 pt-4 border-t border-slate-100">
+                    <a href="/books" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:text-slate-900">Cancel</a>
+                    <button type="submit" class="px-4 py-2 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg">
+                        Save entry
+                    </button>
+                </div>
+            </div>
+        </form>
+
+        {% if entry %}
+        <div class="mt-6 flex justify-end">
+            <form method="post" action="/books/entry/{{ entry.id }}/delete"
+                  onsubmit="return confirm('Delete this entry permanently? Use this only for test/junk entries. This cannot be undone.');">
+                <button type="submit" class="text-xs font-semibold text-rose-600 hover:text-rose-800">Delete this entry</button>
+            </form>
+        </div>
+        {% endif %}
+
+    </div>
+</section>
+
+<template id="lineTemplate">
+    <tr class="line-row border-t border-slate-100">
+        <td class="py-1.5 pr-2">
+            <select name="account" class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
+                {% for code, name, type in accounts %}
+                <option value="{{ code }}">{{ code }} — {{ name }}</option>
+                {% endfor %}
+            </select>
+        </td>
+        <td class="py-1.5 pr-2">
+            <input name="description" placeholder="Optional"
+                   class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5">
+        </td>
+        <td class="py-1.5 pr-2">
+            <input name="debit" inputmode="decimal" placeholder="0.00"
+                   class="debit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
+        </td>
+        <td class="py-1.5 pr-2">
+            <input name="credit" inputmode="decimal" placeholder="0.00"
+                   class="credit-input w-full text-sm text-right font-mono border border-slate-200 rounded-lg px-2 py-1.5">
+        </td>
+        <td class="py-1.5 text-right">
+            <input type="hidden" name="bid_id" value="">
+            <button type="button" class="remove-line text-slate-400 hover:text-rose-600 text-lg leading-none"
+                    title="Remove this line">&times;</button>
+        </td>
+    </tr>
+</template>
+
+<script>
+(function () {
+    var rows = document.getElementById('lineRows');
+    var template = document.getElementById('lineTemplate');
+    var hint = document.getElementById('balanceHint');
+
+    function money(value) {
+        var n = parseFloat(String(value || '').replace(/[$,\s]/g, ''));
+        return isNaN(n) ? 0 : n;
+    }
+
+    function updateBalance() {
+        var debit = 0, credit = 0;
+        rows.querySelectorAll('.debit-input').forEach(function (input) { debit += money(input.value); });
+        rows.querySelectorAll('.credit-input').forEach(function (input) { credit += money(input.value); });
+        var diff = Math.round((debit - credit) * 100) / 100;
+        if (Math.abs(diff) < 0.005) {
+            hint.textContent = 'Balanced: ' + debit.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+            hint.className = 'text-xs font-semibold text-emerald-700';
+        } else {
+            hint.textContent = 'Out of balance by $' + Math.abs(diff).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+            hint.className = 'text-xs font-semibold text-rose-700';
+        }
+    }
+
+    document.getElementById('addLine').addEventListener('click', function () {
+        rows.appendChild(template.content.cloneNode(true));
+        updateBalance();
+    });
+
+    rows.addEventListener('click', function (event) {
+        var button = event.target.closest('.remove-line');
+        if (!button) return;
+        if (rows.querySelectorAll('.line-row').length <= 1) return;
+        button.closest('.line-row').remove();
+        updateBalance();
+    });
+
+    rows.addEventListener('input', updateBalance);
+    updateBalance();
+})();
+</script>
+{% endblock %}

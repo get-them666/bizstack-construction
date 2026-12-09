@@ -327,16 +327,12 @@ def _next_entry_no(conn, company: str = "construction") -> str:
 
 
 # --- posting ----------------------------------------------------------------
-def post(conn, lines: list[dict], entry_date=None, memo: str = "",
-         source_type: str = "", source_id: str = "",
-         company: str = "construction", reverse_of: int | None = None) -> dict:
-    """Write one balanced entry. Returns {posted, entry_id, entry_no, debits}.
+def _prepare_lines(conn, lines: list[dict], company: str) -> tuple[list[dict], int]:
+    """Validate and normalise journal lines before anything is written.
 
-    `lines`: [{"account": "1010", "debit": 50000, "credit": 0,
-               "description": "...", "bid_id": 12}]
-
-    Every rule this module claims is checked here before a single row is
-    written, so a rejected post leaves nothing behind.
+    Both ``post`` and ``update_entry`` go through this one function, so an
+    edited entry is held to exactly the same rules as a new one: money is
+    integer cents, each line is debit *or* credit, and the entry balances.
     """
     if not lines:
         raise LedgerError("an entry needs at least one line")
@@ -345,18 +341,26 @@ def post(conn, lines: list[dict], entry_date=None, memo: str = "",
     for i, ln in enumerate(lines):
         code = str(ln.get("account") or "").strip()
         if not code:
-            raise LedgerError(f"line {i}: account is required")
-        d = _c(ln.get("debit", 0) or 0, f"line {i} debit")
-        c = _c(ln.get("credit", 0) or 0, f"line {i} credit")
+            raise LedgerError(f"line {i + 1}: account is required")
+        d = _c(ln.get("debit", 0) or 0, f"line {i + 1} debit")
+        c = _c(ln.get("credit", 0) or 0, f"line {i + 1} credit")
         if d < 0 or c < 0:
-            raise LedgerError(f"line {i}: negative amounts must be expressed as the opposite side")
+            raise LedgerError(f"line {i + 1}: negative amounts must be expressed as the opposite side")
         if d and c:
-            raise LedgerError(f"line {i} ({code}): a line cannot be both a debit and a credit")
+            raise LedgerError(f"line {i + 1} ({code}): a line cannot be both a debit and a credit")
         if not d and not c:
-            raise LedgerError(f"line {i} ({code}): a line cannot be zero on both sides")
+            raise LedgerError(f"line {i + 1} ({code}): a line cannot be zero on both sides")
+        bid_id = ln.get("bid_id")
+        if bid_id in ("", None):
+            bid_id = None
+        else:
+            try:
+                bid_id = int(bid_id)
+            except (TypeError, ValueError):
+                raise LedgerError(f"line {i + 1}: bid_id must be a number") from None
         prepared.append({"account": code, "debit": d, "credit": c,
                          "description": (ln.get("description") or "")[:500] or None,
-                         "bid_id": ln.get("bid_id")})
+                         "bid_id": bid_id})
 
     debits = sum(x["debit"] for x in prepared)
     credits = sum(x["credit"] for x in prepared)
@@ -375,14 +379,33 @@ def post(conn, lines: list[dict], entry_date=None, memo: str = "",
             seed_chart(conn, company)
     for code in {x["account"] for x in prepared}:
         account_id(conn, code, company)
+    return prepared, debits
 
-    when = entry_date or date.today()
+
+def _as_entry_date(when) -> date:
+    when = when or date.today()
     if isinstance(when, str):
         when = date.fromisoformat(when)
     elif isinstance(when, datetime):
         # entry_date is a DATE column; a timestamp would rely on an implicit
         # assignment cast and can land on the wrong day across timezones.
         when = when.date()
+    return when
+
+
+def post(conn, lines: list[dict], entry_date=None, memo: str = "",
+         source_type: str = "", source_id: str = "",
+         company: str = "construction", reverse_of: int | None = None) -> dict:
+    """Write one balanced entry. Returns {posted, entry_id, entry_no, debits}.
+
+    `lines`: [{"account": "1010", "debit": 50000, "credit": 0,
+               "description": "...", "bid_id": 12}]
+
+    Every rule this module claims is checked here before a single row is
+    written, so a rejected post leaves nothing behind.
+    """
+    prepared, debits = _prepare_lines(conn, lines, company)
+    when = _as_entry_date(entry_date)
 
     with conn.cursor() as cur:
         if source_type and source_id:
@@ -438,6 +461,54 @@ def _tx_type(prepared: list) -> str:
     if credits & revenue_accounts:
         return "income"
     return "journal"
+
+
+def get_entry(conn, entry_id: int, company: str = "construction") -> dict | None:
+    """Return one entry and its lines, or None if it is not this company's."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM ledger_entries WHERE id = %s AND company = %s",
+                    (entry_id, company))
+        entry = cur.fetchone()
+        if not entry:
+            return None
+        cur.execute("SELECT * FROM ledger_lines WHERE entry_id = %s ORDER BY id", (entry_id,))
+        entry = dict(entry)
+        entry["lines"] = cur.fetchall()
+    return entry
+
+
+def update_entry(conn, entry_id: int, lines: list[dict], entry_date=None, memo: str = "",
+                 company: str = "construction") -> dict:
+    """Edit one entry's date, memo and lines in place.
+
+    The original double-entry rules still apply. This is the owner's direct
+    correction tool for a manual entry; a source-linked entry keeps its
+    ``source_type`` and ``source_id`` so a later rebuild still recognises it.
+    """
+    with conn.cursor() as cur:
+        cur.execute("SELECT id FROM ledger_entries WHERE id = %s AND company = %s",
+                    (entry_id, company))
+        if not cur.fetchone():
+            raise LedgerError("entry not found")
+
+    prepared, debits = _prepare_lines(conn, lines, company)
+    when = _as_entry_date(entry_date)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE ledger_entries SET entry_date = %s, memo = %s, amount_cents = %s, "
+            "tx_type = %s WHERE id = %s AND company = %s",
+            (when, (memo or "")[:1000] or None, debits,
+             _tx_type(prepared), entry_id, company))
+        cur.execute("DELETE FROM ledger_lines WHERE entry_id = %s", (entry_id,))
+        for x in prepared:
+            cur.execute(
+                "INSERT INTO ledger_lines (entry_id, account_code, debit_cents, credit_cents, "
+                "description, bid_id) VALUES (%s,%s,%s,%s,%s,%s)",
+                (entry_id, x["account"], x["debit"], x["credit"],
+                 x["description"], x["bid_id"]))
+    conn.commit()
+    return {"posted": True, "entry_id": entry_id, "debits": debits}
 
 
 def post_balanced(conn, debits: dict, credits: dict, **kw) -> dict:

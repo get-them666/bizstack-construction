@@ -119,6 +119,37 @@
             </form>
         </div>
 
+        {# ── Tax package for TurboTax / the accountant ─────────────────────── #}
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 mb-6">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                    <p class="text-sm font-bold text-slate-900">Tax package for TurboTax</p>
+                    <p class="text-xs text-slate-500 mt-1 max-w-2xl">
+                        Downloads a ZIP with the year's Schedule C totals, every ledger line,
+                        a printable PDF, and instructions. The summary is laid out in the order
+                        TurboTax asks for the numbers; the PDF can be uploaded to TurboTax Full Service.
+                    </p>
+                </div>
+                <form method="get" action="/books/tax-export.zip" class="flex flex-wrap items-end gap-2">
+                    <label class="text-xs font-semibold text-slate-600">Tax year
+                        <select name="year" class="block text-sm border border-slate-200 rounded-lg px-3 py-2">
+                            {% for y in tax_years %}
+                            <option value="{{ y }}" {% if y == tax_year %}selected{% endif %}>{{ y }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    <button class="px-4 py-2 text-sm font-bold text-white bg-slate-800 hover:bg-slate-900 rounded-lg">
+                        Download tax package
+                    </button>
+                </form>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-3">
+                TurboTax does not accept a raw general ledger directly. The summary matches its
+                Schedule C interview, and the PDF is ready to upload to TurboTax Full Service or
+                hand to your preparer. It is not a filed tax return.
+            </p>
+        </div>
+
         {# ── Opening balances ──────────────────────────────────────────────── #}
         {% if not tb.rows %}
         <div class="bg-white rounded-2xl border border-slate-200 p-5 mb-6">
@@ -327,7 +358,13 @@
         {# ── Recent entries ───────────────────────────────────────────────── #}
         {% if entries %}
         <div class="bg-white rounded-2xl border border-slate-200 p-5 mt-6" id="journal">
-            <p class="text-sm font-bold text-slate-900 mb-3">Recent entries</p>
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <p class="text-sm font-bold text-slate-900">Recent entries</p>
+                <a href="/books/entry/new"
+                   class="px-3 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg">
+                    + Add entry
+                </a>
+            </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-xs">
                     <thead><tr class="text-left text-slate-400 uppercase tracking-wide">
@@ -348,6 +385,7 @@
                         <td class="py-1.5 pr-3 text-right font-mono text-slate-800">${{ "{:,.2f}".format(e.amount) }}</td>
                         <td class="py-1.5 text-right">
                             <div class="flex items-center justify-end gap-2">
+                                <a href="/books/entry/{{ e.id }}/edit" class="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900">Edit</a>
                                 <form method="post" action="/books/entry/{{ e.id }}/reverse" onsubmit="return confirm('Reverse this entry? This posts an offsetting reversal entry (safe, auditable).');">
                                     <button type="submit" class="text-[11px] font-semibold text-amber-700 hover:text-amber-900">Reverse</button>
                                 </form>
@@ -362,8 +400,9 @@
                 </table>
             </div>
             <p class="text-xs text-slate-400 mt-3">
-                Entries are never edited. A correction is a reversal, which is what an auditor expects
-                to see and what makes a mistake traceable later. Use Delete only for test/junk entries that should not exist.
+                Edit changes an entry in place. Reverse is the audit-safe correction: it leaves the
+                original mistake visible and posts an offsetting entry. Use Delete only for test/junk
+                entries that should not exist.
             </p>
         </div>
         {% endif %}
