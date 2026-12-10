@@ -4404,3 +4404,17 @@ SIGNALWIRE_* all set ✓
 **Deploy:** commit `66d69d2` pushed to `origin/main`; pulled on `/opt/bizstack/construction` (clean tree), rebuilt and recreated `construction`. Live smoke: 94 passed, 0 failed.
 
 **Live 390px check:** mobile cards 6, desktop table hidden, first Edit at `x=50` (was `x=414.8`) and opens `/books/entry/70/edit`; debit `x=46`, credit `x=173.5`, Save `x=250.5`, form `scrollWidth 390`, no console errors.
+
+---
+
+## 2026-12-10 — BuildingConnected pull filtered to the Ultra project
+
+**Owner request:** "i am the owner and want to aid some bids to my bib board from building con ected the ultra o es that i accepted" — clarified: the project name is "Ultra"; only that project's BuildingConnected invitations should land on the bid board.
+
+**Root cause / change (minimal):**
+- `bid_sources.py`: the `buildingconnected` pull is now filtered to `BC_PROJECT_NAME` (default `Ultra`, override with the `BC_PROJECT_NAME` env). The opportunities endpoint does not carry the project link; it comes from `GET /construction/buildingconnected/v2/opportunity-project-pairs` (opportunityId -> projectId) plus `GET /construction/buildingconnected/v2/projects` (id -> name). New helpers: `_bc_collect`, `_bc_project_names`, `_bc_opportunity_project_ids`, `_bc_opportunity_project`, `_bc_in_target_project`. Opportunities with no project link are dropped (they are not on the Ultra project). Inline project payloads (`project` dict / `projectName`) are honoured as a fallback.
+- `test_bid_sources_bc.py`: the pagination test now mocks the projects/pairs endpoints; new tests: only Ultra project opportunities are pulled, an opportunity without a project link is dropped, and an inline project payload named "Ultra" counts.
+
+**Verification:** `python3 -m pytest test_bid_sources_bc.py -q` → 9 passed; pyflakes clean on the two changed files. (This sandbox lacks psycopg/fastapi; run with the repo venv.) Full quality gate not run from here.
+
+**Deploy:** not run in this session (no production container access from here).

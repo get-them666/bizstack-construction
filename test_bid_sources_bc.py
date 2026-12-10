@@ -50,6 +50,12 @@ def test_submitted_and_won_states_carry_over():
 
 def test_pagination_follows_next_url_and_stops(monkeypatch):
     pages = {
+        "/construction/buildingconnected/v2/projects?limit=100": {
+            "pagination": {}, "results": [{"id": "proj-ultra", "name": "Ultra"}]},
+        "/construction/buildingconnected/v2/opportunity-project-pairs?limit=100": {
+            "pagination": {},
+            "results": [{"opportunityId": OPP["id"], "projectId": "proj-ultra"},
+                         {"opportunityId": "aaaaaaaaaaaaaaaaaaaaaaaa", "projectId": "proj-ultra"}]},
         "/construction/buildingconnected/v2/opportunities?limit=100": {
             "pagination": {"nextUrl": "https://developer.api.autodesk.com/construction/buildingconnected/v2/opportunities?limit=100&cursorState=abc"},
             "results": [OPP]},
@@ -62,7 +68,51 @@ def test_pagination_follows_next_url_and_stops(monkeypatch):
     monkeypatch.setattr(ao, "configured", lambda: True)
     rows = bs.fetch_buildingconnected(user_email="owner@example.com")
     assert [r["name"][:6] for r in rows] == ["Librar", "Second"]
-    assert len(calls) == 2
+    opp_calls = [c for c in calls if "/opportunities" in c]
+    assert len(opp_calls) == 2
+
+
+OPP2 = {**OPP, "id": "bbbbbbbbbbbbbbbbbbbbbbbb", "name": "Other Project Invite"}
+
+
+def test_only_ultra_project_opportunities_are_pulled(monkeypatch):
+    pages = {
+        "/construction/buildingconnected/v2/projects?limit=100": {
+            "pagination": {}, "results": [{"id": "proj-ultra", "name": "Ultra"},
+                                            {"id": "proj-other", "name": "Other Project"}]},
+        "/construction/buildingconnected/v2/opportunity-project-pairs?limit=100": {
+            "pagination": {},
+            "results": [{"opportunityId": OPP["id"], "projectId": "proj-ultra"},
+                         {"opportunityId": OPP2["id"], "projectId": "proj-other"}]},
+        "/construction/buildingconnected/v2/opportunities?limit=100": {
+            "pagination": {}, "results": [OPP, OPP2]},
+    }
+    monkeypatch.setattr(bs, "_bc_get", lambda path, user, timeout: pages[path])
+    import autodesk_oauth as ao
+    monkeypatch.setattr(ao, "configured", lambda: True)
+    rows = bs.fetch_buildingconnected(user_email="owner@example.com")
+    assert [r["name"][:6] for r in rows] == ["Librar"]
+
+
+def test_opportunity_without_project_link_is_dropped(monkeypatch):
+    pages = {
+        "/construction/buildingconnected/v2/projects?limit=100": {
+            "pagination": {}, "results": [{"id": "proj-ultra", "name": "Ultra"}]},
+        "/construction/buildingconnected/v2/opportunity-project-pairs?limit=100": {
+            "pagination": {}, "results": []},
+        "/construction/buildingconnected/v2/opportunities?limit=100": {
+            "pagination": {}, "results": [OPP]},
+    }
+    monkeypatch.setattr(bs, "_bc_get", lambda path, user, timeout: pages[path])
+    import autodesk_oauth as ao
+    monkeypatch.setattr(ao, "configured", lambda: True)
+    rows = bs.fetch_buildingconnected(user_email="owner@example.com")
+    assert rows == []
+
+
+def test_inline_project_payload_named_ultra_counts():
+    o = {**OPP, "project": {"name": "Ultra"}}
+    assert bs._bc_in_target_project(o, {}, {})
 
 
 def test_forbidden_explains_the_subscription(monkeypatch):

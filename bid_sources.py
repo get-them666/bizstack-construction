@@ -373,6 +373,10 @@ BC_STATE_TO_STATUS = {
     "ACCEPTED": "pricing", "BIDDING": "pricing",
     "UNDECIDED": "new", "INVITED": "new", "VIEWED": "new",
 }
+# The project whose opportunities are pulled onto the bid board. The owner
+# said the project name is "Ultra"; invitations on any other project stay
+# off the bid board. Override with BC_PROJECT_NAME.
+BC_PROJECT_NAME = os.getenv("BC_PROJECT_NAME", "Ultra")
 
 
 def _bc_get(path: str, user_email: str, timeout: int):
@@ -405,6 +409,101 @@ def _bc_location(loc) -> str:
     tail = ", ".join(x for x in (street, str(loc.get("city") or ""),
                                  " ".join(y for y in (str(loc.get("state") or ""), str(loc.get("zip") or "")) if y)) if x)
     return tail.strip(", ")
+
+
+# --- project filter for the BuildingConnected pull ---------------------------
+# The opportunities endpoint does not carry the project link; it comes from
+# the opportunity-project-pairs mapping plus the projects list. The pull is
+# filtered to BC_PROJECT_NAME: only opportunities on that project are added
+# to the bid board.
+
+
+def _bc_collect(path: str, user_email: str, timeout: int, resource: str) -> list[dict]:
+    """Every dict from a paginated BC list endpoint, following nextUrl.
+
+    Same error contract as the opportunities fetch: a 403 is "no
+    subscription" and a 401 is "sign in expired".
+    """
+    out: list[dict] = []
+    for _ in range(BC_MAX_PAGES):
+        try:
+            data = _bc_get(path, user_email, timeout)
+        except Exception as e:
+            text = str(e)
+            if "403" in text or "forbidden" in text.lower():
+                raise SourceError(f"BuildingConnected refused the request (403) for {resource}. "
+                                  f"Reading {resource} needs a Bid Board Pro subscription "
+                                  "on the signed-in account, and the signed-in Autodesk user "
+                                  "must be a member of the BuildingConnected office.") from e
+            if "401" in text:
+                raise SourceError("Autodesk sign-in has expired; sign in again at /oauth/autodesk/start.") from e
+            raise SourceError(f"BuildingConnected: {text[:200]}") from e
+        results = data.get("results") if isinstance(data, dict) else data
+        for r in (results or []):
+            if isinstance(r, dict):
+                out.append(r)
+        nxt = ""
+        if isinstance(data, dict):
+            pag = data.get("pagination") if isinstance(data.get("pagination"), dict) else {}
+            nxt = str(pag.get("nextUrl") or data.get("nextUrl") or "")
+            if not nxt and pag.get("cursorState"):
+                nxt = f"{BC_API}/{resource}?limit={BC_PAGE_LIMIT}&cursorState={pag['cursorState']}"
+        if not nxt:
+            break
+        # api_get takes a path relative to the APS host; nextUrl is absolute.
+        path = nxt.replace("https://developer.api.autodesk.com", "")
+    return out
+
+
+def _bc_project_names(user_email: str, timeout: int) -> dict[str, str]:
+    """projectId -> project name, from GET projects."""
+    names: dict[str, str] = {}
+    path = f"{BC_API}/projects?limit={BC_PAGE_LIMIT}"
+    for p in _bc_collect(path, user_email, timeout, "projects"):
+        pid = str(p.get("id") or p.get("_id") or "").strip()
+        nm = _bc_str(p.get("name"))
+        if pid and nm:
+            names[pid] = nm
+    return names
+
+
+def _bc_opportunity_project_ids(user_email: str, timeout: int) -> dict[str, str]:
+    """opportunityId -> projectId, from GET opportunity-project-pairs."""
+    m: dict[str, str] = {}
+    path = f"{BC_API}/opportunity-project-pairs?limit={BC_PAGE_LIMIT}"
+    for pr in _bc_collect(path, user_email, timeout, "opportunity-project-pairs"):
+        oid = str(pr.get("opportunityId") or "").strip()
+        pid = str(pr.get("projectId") or "").strip()
+        if oid and pid:
+            m[oid] = pid
+    return m
+
+
+def _bc_opportunity_project(o: dict, pair_ids: dict[str, str],
+                           project_names: dict[str, str]) -> str | None:
+    """The project name an opportunity belongs to, or None.
+
+    The opportunities endpoint does not carry the project link; it comes
+    from the opportunity-project-pairs mapping. Payloads that do carry the
+    project inline (a project dict or projectName) are honoured too.
+    """
+    pid = o.get("projectId")
+    if not pid:
+        oid = str(o.get("id") or o.get("_id") or "").strip()
+        pid = pair_ids.get(oid)
+    if pid:
+        return project_names.get(str(pid).strip())
+    p = o.get("project") if isinstance(o.get("project"), dict) else None
+    if p is not None and _bc_str(p.get("name")):
+        return _bc_str(p.get("name"))
+    return _bc_str(o.get("projectName")) or None
+
+
+def _bc_in_target_project(o: dict, pair_ids: dict[str, str],
+                          project_names: dict[str, str]) -> bool:
+    """True when the opportunity belongs to BC_PROJECT_NAME."""
+    name = _bc_opportunity_project(o, pair_ids, project_names)
+    return name is not None and name.strip().lower() == BC_PROJECT_NAME.strip().lower()
 
 
 def normalize_bc_opportunity(o: dict) -> dict | None:
@@ -467,6 +566,9 @@ def normalize_bc_opportunity(o: dict) -> dict | None:
 def fetch_buildingconnected(timeout: int = DEFAULT_TIMEOUT, user_email: str = "") -> list[dict]:
     """Every open invitation on the owner's Bid Board, via the BuildingConnected API.
 
+    The pull is filtered to BC_PROJECT_NAME: only opportunities that belong
+    to that project are returned.
+
     The earlier note here said BuildingConnected had no public API. It does:
     Autodesk shipped the read API in 2023 and the write API in March 2024,
     both under APS at /construction/buildingconnected/v2, three-legged OAuth
@@ -479,6 +581,10 @@ def fetch_buildingconnected(timeout: int = DEFAULT_TIMEOUT, user_email: str = ""
             m for m in ao.missing() if m != "APS_PROJECT_ID") + " (see /oauth/autodesk/start)")
     if not user_email:
         raise SourceError("No signed-in Autodesk account; sign in at /oauth/autodesk/start first.")
+    # The project link for each opportunity comes from the
+    # opportunity-project-pairs mapping and the projects list.
+    pair_ids = _bc_opportunity_project_ids(user_email, timeout)
+    project_names = _bc_project_names(user_email, timeout)
     rows: list[dict] = []
     path = f"{BC_API}/opportunities?limit={BC_PAGE_LIMIT}"
     for _ in range(BC_MAX_PAGES):
@@ -495,6 +601,8 @@ def fetch_buildingconnected(timeout: int = DEFAULT_TIMEOUT, user_email: str = ""
             raise SourceError(f"BuildingConnected: {text[:200]}") from e
         results = data.get("results") if isinstance(data, dict) else data
         for o in (results or []):
+            if not _bc_in_target_project(o, pair_ids, project_names):
+                continue
             row = normalize_bc_opportunity(o)
             if row:
                 rows.append(row)
