@@ -46,21 +46,12 @@
   {% if due > 0 %}
   <div class="mt-5 bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
     <h2 class="text-base font-black text-slate-900">Pay by card</h2>
-    <p class="mt-1 text-sm text-slate-500">Secure card form by Zoho Payments. You stay on this page; card details are entered in Zoho's
-      encrypted widget and never reach our server.</p>
-    <div id="card-status" class="hidden mt-4 rounded-xl px-4 py-3 text-sm font-semibold"></div>
-    {% if zoho_widget and zoho_ready %}
-    <button type="button" id="card-pay-btn" data-bid="{{ bid.id }}" data-invoice="{{ invoice.id }}"
-            class="mt-4 w-full sm:w-auto px-6 py-3 rounded-xl bg-indigo-600 text-white text-sm font-bold hover:bg-indigo-500 shadow-lg shadow-indigo-200">
+    <p class="mt-1 text-sm text-slate-500">Card payment is collected by Stripe Checkout. You stay on this page; card details are entered in Stripe's
+      hosted form and never reach our server.</p>
+    <a href="/portal/pay/{{ bid.id }}/{{ invoice.id }}/stripe-checkout" class="mt-4 w-full sm:w-auto px-6 py-3 rounded-xl bg-indigo-600 text-white text-sm font-bold hover:bg-indigo-500 shadow-lg shadow-indigo-200">
       Pay ${{ "{:,.2f}".format(due) }} by card
-    </button>
+    </a>
     <p class="mt-2 text-[11px] text-slate-400">Visa, Mastercard, American Express and Discover. The office is alerted the moment it succeeds.</p>
-    {% else %}
-    <p class="mt-3 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800">
-      Card payments are not switched on yet. Use Zelle below or call
-      <a href="tel:{{ co.phone_e164 }}" class="font-bold underline">{{ co.phone }}</a>.
-    </p>
-    {% endif %}
   </div>
 
   {% if pay.zelle or pay.ach_ready %}
@@ -98,83 +89,5 @@
 {% endblock %}
 
 {% block scripts %}
-{% if zoho_widget and zoho_ready and due > 0 and not paid_verified %}
-<script src="https://static.zohocdn.com/zpay/zpay-js/v1/zpayments.js"></script>
-<script>
-(function () {
-  "use strict";
-  var btn = document.getElementById("card-pay-btn");
-  if (!btn) return;
-  var status = document.getElementById("card-status");
-  var cfg = {
-    account_id: {{ zoho_account_id | tojson }},
-    domain: {{ zoho_domain | tojson }},
-    otherOptions: { api_key: {{ zoho_api_key | tojson }} }
-  };
 
-  function say(kind, text) {
-    status.className = "mt-4 rounded-xl px-4 py-3 text-sm font-semibold " +
-      (kind === "ok" ? "bg-emerald-50 border border-emerald-200 text-emerald-800"
-       : kind === "warn" ? "bg-amber-50 border border-amber-200 text-amber-900"
-       : "bg-red-50 border border-red-200 text-red-700");
-    status.textContent = text;
-    status.classList.remove("hidden");
-  }
-
-  btn.addEventListener("click", async function () {
-    btn.disabled = true;
-    var original = btn.textContent;
-    btn.textContent = "Opening secure card form...";
-    try {
-      var tok = new URLSearchParams(window.location.search).get("token") || "";
-      var qs = tok ? ("?token=" + encodeURIComponent(tok)) : "";
-      var sres = await fetch("/portal/pay/" + btn.dataset.bid + "/" + btn.dataset.invoice + "/session" + qs, {
-        method: "POST", headers: { "Accept": "application/json" }
-      });
-      var session = await sres.json();
-      if (!sres.ok || !session.ok) throw new Error(session.error || "Card payments are unavailable right now.");
-
-      var instance = new window.ZPayments(cfg);
-      var result;
-      try {
-        result = await instance.requestPaymentMethod({
-          amount: session.amount,
-          transaction_type: "payment",
-          currency_code: "USD",
-          payments_session_id: session.session_id,
-          currency_symbol: "$",
-          business: {{ co.name | tojson }},
-          description: "Invoice " + {{ reference | tojson }} + " — " + {{ (bid.name or 'Project') | tojson }},
-          invoice_number: {{ reference | tojson }},
-          address: {
-            name: {{ (client.name or '') | tojson }},
-            email: {{ (client.email or '') | tojson }}
-          }
-        });
-      } finally {
-        try { await instance.close(); } catch (e) {}
-      }
-
-      if (!result || !result.payment_id) throw new Error("The card payment did not complete. No money was taken.");
-      say("warn", "Payment captured — recording it now…");
-
-      var body = new URLSearchParams({ payment_id: result.payment_id, session_id: session.session_id });
-      var cres = await fetch("/portal/pay/" + btn.dataset.bid + "/" + btn.dataset.invoice + "/confirm" + qs, {
-        method: "POST", headers: { "Accept": "application/json" }, body: body
-      });
-      var confirmed = await cres.json();
-      if (!cres.ok || !confirmed.ok) throw new Error(confirmed.error || "The payment succeeded but could not be recorded.");
-      say("ok", "Payment received. Confirmation " + confirmed.confirmation + ". Redirecting…");
-      window.location.href = confirmed.redirect;
-    } catch (err) {
-      var message = (err && err.message) ? err.message : "The payment did not complete.";
-      if (err && err.code === "widget_closed") message = "The card form was closed before payment. Nothing was charged.";
-      say("err", message + " You can try again, or call {{ co.phone }}.");
-      btn.disabled = false;
-      btn.textContent = original;
-    }
-  });
-})();
-</script>
-{% endif %}
 {% endblock %}

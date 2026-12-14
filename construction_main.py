@@ -10107,11 +10107,40 @@ async def payments_webhook(request: Request, db=Depends(get_db)):
     session = session.to_dict() if hasattr(session, "to_dict") else dict(session)
 
     if etype == "checkout.session.completed":
-        lead_id = session.get("metadata", {}).get("lead_id")
+        metadata = session.get("metadata") or {}
+        lead_id = metadata.get("lead_id")
         payment_intent = session.get("payment_intent")
         amount_total = session.get("amount_total", 0)
         currency = session.get("currency", "usd")
         session_id = session.get("id")
+
+        if not lead_id and metadata.get("bid_id") and metadata.get("invoice_id"):
+            # Invoice card payment (Stripe Checkout for a bid invoice).
+            if session_id and portal_service.existing_payment(db, session_id):
+                return Response(content='{"received": true}', media_type="application/json")
+            try:
+                bid_id = int(metadata["bid_id"])
+                invoice_id = int(metadata["invoice_id"])
+                applied = _apply_card_payment(
+                    db, bid_id=bid_id, invoice_id=invoice_id,
+                    payment_id=session_id or "stripe:" + str(session.get("id")),
+                    amount_cents=int(amount_total),
+                    raw=str(session)[:4000])
+                client = portal_service.linked_client_for_bid(db, bid_id) or {}
+                invoice_number = ""
+                for candidate in bid_costing.list_invoices(db, bid_id, _BID_COMPANY):
+                    if int(candidate["id"]) == invoice_id:
+                        invoice_number = candidate.get("invoice_number") or ""
+                        break
+                await _notify_card_payment(
+                    db, bid_id, invoice_id,
+                    float(applied.get("paid") or 0),
+                    str(session.get("id") or ""),
+                    client, invoice_number or f"INV-{invoice_id}")
+            except Exception as e:
+                logger.warning("stripe webhook could not apply invoice payment %s: %s", session_id, e)
+                return Response(status_code=500, content={"error": "record failed"})
+            return Response(content='{"received": true}', media_type="application/json")
 
         if lead_id:
             with db.cursor() as cur:
@@ -20287,6 +20316,33 @@ async def portal_pay_page(bid_id: int, invoice_id: int, request: Request,
         "confirmation": request.query_params.get("confirmation", ""),
         "error": request.query_params.get("error", ""),
     })
+
+
+@app.get("/portal/pay/{bid_id}/{invoice_id}/stripe-checkout")
+async def portal_pay_stripe_checkout(bid_id: int, invoice_id: int, request: Request,
+                                     db=Depends(get_db)):
+    """Redirect to a Stripe Checkout Session for the invoice's remaining amount."""
+    if not stripe_svc.is_configured():
+        return JSONResponse(status_code=503, content={"ok": False, "error": "Stripe is not configured."})
+    with db.cursor() as cur:
+        cur.execute(
+            """SELECT COALESCE(amount,0) - COALESCE(collected,0) AS due
+               FROM bid_invoices WHERE bid_id=%s AND id=%s AND company=%s;""",
+            (bid_id, invoice_id, _BID_COMPANY),
+        )
+        inv = cur.fetchone()
+    if not inv or float(inv["due"] or 0) <= 0:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "Invoice not found or already paid."})
+    due_cents = int(round(float(inv["due"]) * 100))
+    try:
+        result = stripe_svc.create_invoice_checkout(
+            bid_id=bid_id, invoice_id=invoice_id,
+            amount_cents=due_cents,
+            base_url="https://" + company()["domain"],
+        )
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})
+    return RedirectResponse(url=result["url"])
 
 
 @app.post("/portal/pay/{bid_id}/{invoice_id}/session")

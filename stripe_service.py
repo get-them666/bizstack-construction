@@ -138,6 +138,60 @@ class StripeService:
             "amount_cents": amount_cents,
         }
 
+    def create_invoice_checkout(
+        self,
+        bid_id: int,
+        invoice_id: int,
+        amount_cents: int,
+        base_url: str = "",
+    ) -> dict:
+        """Create a Checkout Session for one invoice's remaining amount.
+
+        Returns {"url", "session_id", "amount_cents"}. The session metadata
+        carries bid_id/invoice_id so the Stripe webhook can record the
+        payment on the right invoice.
+        """
+        if not self.is_configured():
+            raise RuntimeError("STRIPE_SECRET_KEY is not configured.")
+
+        amount_cents = int(amount_cents or 0)
+        if amount_cents <= 0:
+            raise ValueError("No invoice amount to collect.")
+
+        base = (base_url or self._base_url()).rstrip("/")
+
+        session = stripe.checkout.Session.create(
+            mode="payment",
+            line_items=[
+                {
+                    "price_data": {
+                        "currency": "usd",
+                        "unit_amount": amount_cents,
+                        "product_data": {
+                            "name": f"{brand.short_name()} - Invoice {invoice_id}",
+                            "description": (
+                                f"Card payment for invoice {invoice_id} on bid {bid_id}"
+                            ),
+                        },
+                    },
+                    "quantity": 1,
+                }
+            ],
+            metadata={
+                "bid_id": str(int(bid_id)),
+                "invoice_id": str(int(invoice_id)),
+                "kind": "invoice",
+            },
+            success_url=base + f"/portal/pay/{int(bid_id)}/{int(invoice_id)}?paid=1",
+            cancel_url=base + f"/portal/pay/{int(bid_id)}/{int(invoice_id)}",
+        )
+        return {
+            "url": session.url,
+            "session_id": session.id,
+            "amount_cents": amount_cents,
+        }
+
+
     def create_worker_account(self, name: str, email: str = "", phone: str = "") -> str:
         """Create a Stripe Connect Express account for a crew member. Returns the account id."""
         if not self.is_configured():
