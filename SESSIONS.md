@@ -4574,3 +4574,4 @@ SIGNALWIRE_* all set ✓
 - Production DB (approved COMMIT, additive only): linked lead 2529 <-> project 46 <-> bid 18730; added legacy_record_mappings and additive link columns; no deletes. Counts unchanged. Pre-existing orphans left untouched (portal_project_access 2, portal_messages 3).
 - Code (local, uncommitted): /bids/{id} redirects to linked /leads/{id} unified workspace (view=bid bypass for full bid tools). Lead workspace loads linked bid and shows docs/portal/signing/contract links. Signature pad JS fixed for duplicate IDs and mobile/touch binding.
 - Not deployed. No outbound sends.
+- Permits slice: additive lead_id/job_lead_id columns on bid_documents/sign_requests/portal_project_access/messages/payments (backfilled); permit workspace route/template mounted with docs/portal/signing components; no outbound sends.

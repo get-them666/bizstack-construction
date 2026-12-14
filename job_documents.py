@@ -329,24 +329,20 @@ def send_contract_email(conn, job: dict, to_email: str, *,
     return ok
 
 
-def _synthetic_bid_id(conn, job_id: int):
-    """The bid row that anchors a non-bid job's signing request, or None.
+def _synthetic_bid_key(source: str, job_id: int) -> str:
+    prefix = "job_lead" if source == "job_lead" else "project"
+    return f"{prefix}_{int(job_id)}_bid_id"
 
-    ``create_signing_request()`` creates one synthetic bid_opportunities row per
-    project/lead and stores its id as ``project_<job_id>_bid_id``. The portal's
-    access table is keyed by bid id, so this is the only safe id to link --
-    using the project id made a client's portal open whichever unrelated bid
-    happened to share that number.
-    """
+
+def _synthetic_bid_id(conn, job_id: int, source: str = "project"):
+    """The bid row that anchors a non-bid job's signing request, or None."""
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT value FROM app_settings WHERE key = %s;",
-                (f"project_{job_id}_bid_id",),
-            )
+            cur.execute("SELECT value FROM app_settings WHERE key = %s;",
+                        (_synthetic_bid_key(source, job_id),))
             row = cur.fetchone()
     except Exception as exc:
-        logger.warning("[job-docs] synthetic bid lookup failed for project %s: %s", job_id, exc)
+        logger.warning("[job-docs] synthetic bid lookup failed for %s %s: %s", source, job_id, exc)
         return None
     value = row.get("value") if isinstance(row, dict) else (row[0] if row else None)
     try:
@@ -355,16 +351,9 @@ def _synthetic_bid_id(conn, job_id: int):
         return None
 
 
-def ensure_synthetic_bid(conn, job_id: int, job: dict | None = None) -> int:
-    """Return (or create) the synthetic bid that anchors a non-bid job.
-
-    Portal access and ``bid_documents`` are both keyed by a bid id, so a lead or
-    project cannot own those rows directly. ``create_signing_request()`` makes
-    this anchor as a side effect, but document preparation must be able to make
-    it before any email is drafted -- hence this explicit, send-free helper.
-    The key is deliberately the same one ``_synthetic_bid_id()`` reads.
-    """
-    existing = _synthetic_bid_id(conn, job_id)
+def ensure_synthetic_bid(conn, job_id: int, job: dict | None = None, source: str = "project") -> int:
+    """Return (or create) the synthetic bid that anchors a non-bid job."""
+    existing = _synthetic_bid_id(conn, job_id, source)
     if existing:
         return existing
     job = job or {}
@@ -382,7 +371,7 @@ def ensure_synthetic_bid(conn, job_id: int, job: dict | None = None) -> int:
         cur.execute(
             "INSERT INTO app_settings (key, value) VALUES (%s, %s) "
             "ON CONFLICT (key) DO UPDATE SET value = %s;",
-            (f"project_{job_id}_bid_id", str(bid_id), str(bid_id)),
+            (_synthetic_bid_key(source, job_id), str(bid_id), str(bid_id)),
         )
     conn.commit()
     return bid_id

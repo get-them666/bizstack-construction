@@ -5487,6 +5487,104 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
     )
 
 
+
+@app.get("/job-leads/{job_id}", response_class=HTMLResponse)
+async def job_lead_workspace_page(job_id: int, request: Request, db=Depends(get_db)):
+    is_authed, user_email = require_auth(request)
+    if not is_authed:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    with db.cursor() as cur:
+        cur.execute("SELECT * FROM job_leads WHERE id = %s;", (job_id,))
+        job_lead = cur.fetchone()
+    if not job_lead:
+        raise HTTPException(status_code=404, detail="Permit lead not found")
+    portal_bid_id = job_documents._synthetic_bid_id(db, job_id, "job_lead")
+    documents = []
+    if portal_bid_id:
+        try:
+            documents = [d for d in bid_opportunities.list_documents(db, portal_bid_id, _BID_COMPANY) if not d.get("superseded_at")]
+        except Exception:
+            documents = []
+    bid_signature = {"signed": False}
+    bid_signing_request = {"sent": False}
+    bid_sign_link = ""
+    bid_portal_account = None
+    if portal_bid_id:
+        try:
+            bid_signing.ensure_schema(db)
+            bid_signature = bid_signing.describe(bid_signing.latest(db, portal_bid_id, _BID_COMPANY))
+        except Exception:
+            pass
+        try:
+            contract_signing.ensure_schema(db)
+            bid_signing_request = contract_signing.describe(db, portal_bid_id, _BID_COMPANY)
+            if bid_signing_request.get("token"):
+                bid_sign_link = f"https://{company()['domain']}/sign/{bid_signing_request['token']}"
+        except Exception:
+            pass
+        try:
+            bid_portal_account = portal_service.linked_client_for_bid(db, portal_bid_id)
+        except Exception:
+            pass
+    return templates.TemplateResponse(request=request, name="permit_workspace.html", context={
+        "user": {"email": user_email or ""}, "job_lead": job_lead, "documents": documents,
+        "portal_bid_id": portal_bid_id, "bid_signature": bid_signature,
+        "bid_signing_request": bid_signing_request, "bid_sign_link": bid_sign_link,
+        "bid_portal_account": bid_portal_account, "request": request,
+    })
+
+
+@app.post("/api/job-leads/{job_id}/prepare-documents")
+async def job_lead_prepare_documents(job_id: int, request: Request, db=Depends(get_db)):
+    is_authed, _ = require_auth(request)
+    if not is_authed:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    with db.cursor() as cur:
+        cur.execute("SELECT * FROM job_leads WHERE id = %s;", (job_id,))
+        job_lead = cur.fetchone()
+    if not job_lead:
+        raise HTTPException(status_code=404, detail="Permit lead not found")
+    job = lead_documents.job_for_job_lead(dict(job_lead))
+    email = (job.get("contact_email") or "").strip()
+    if not email or "@" not in email:
+        return RedirectResponse(url=f"/job-leads/{job_id}?documents_error=" + urllib.parse.quote("Permit lead needs an owner email before documents/portal can be created")[:200], status_code=status.HTTP_303_SEE_OTHER)
+    try:
+        bid_id = job_documents.ensure_synthetic_bid(db, job["id"], job, source="job_lead")
+        pdf_job = dict(job); pdf_job["id"] = bid_id
+        sow = job_documents.generate_sow(pdf_job, lead_documents.COSTS)
+        itemized = job_documents.generate_itemized_pricing(pdf_job, lead_documents.COSTS)
+        owner_sig = job_documents.get_owner_signature(db, job["id"], "job_lead")
+        contract = job_documents.generate_contract(pdf_job, lead_documents.COSTS, signature=owner_sig)
+        sign = job_documents.create_signing_request(db, job, email, contract)
+        for kind, filename, pdf in [("sow","01-Scope-of-Work.pdf",sow),("itemized","02-Itemized-Quote.pdf",itemized),("contract","03-Renovation-Agreement.pdf",contract)]:
+            saved = photo_store.save(pdf, filename, key_prefix=f"bids/{bid_id}")
+            bid_opportunities.add_document(db, bid_id, "construction", filename, saved["key"], url=saved.get("url"), content_type="application/pdf", bytes_count=len(pdf), uploaded_by="owner", document_type=kind, supersede=True)
+        cred = job_documents.provision_portal_account(db, job)
+    except Exception as exc:
+        return RedirectResponse(url=f"/job-leads/{job_id}?documents_error=" + urllib.parse.quote(str(exc)[:180]), status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url=f"/job-leads/{job_id}?documents=3", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.get("/job-leads/{job_id}/documents/{doc_id}")
+async def job_lead_document_pdf(job_id: int, doc_id: int, request: Request, db=Depends(get_db)):
+    is_authed, _ = require_auth(request)
+    if not is_authed:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    bid_id = job_documents._synthetic_bid_id(db, job_id, "job_lead")
+    if not bid_id:
+        raise HTTPException(status_code=404, detail="Document not found")
+    with db.cursor() as cur:
+        cur.execute("SELECT filename, key FROM bid_documents WHERE id=%s AND bid_id=%s AND company=%s AND superseded_at IS NULL;", (doc_id, bid_id, _BID_COMPANY))
+        doc = cur.fetchone()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        body, _content_type = photo_store.read(doc.get("key") or "")
+    except Exception:
+        raise HTTPException(status_code=404, detail="Document file missing")
+    name = doc.get("filename") or "document.pdf"
+    return Response(content=body, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"', "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"})
+
 @app.post("/api/leads/{lead_id}/prepare-documents")
 async def lead_prepare_documents(lead_id: int, request: Request, db=Depends(get_db)):
     """Generate and attach SOW / quote / contract to a lead and its portal.

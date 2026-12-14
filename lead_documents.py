@@ -70,11 +70,30 @@ DOCUMENTS = (
 def job_for_lead(lead: dict) -> dict:
     """Shape a leads row for the universal document builders."""
     job = job_documents._build_job_dict_from_lead(dict(lead))
-    job["name"] = "French doors and partition wall"
+    job["name"] = job.get("name") or "French doors and partition wall"
     job["location"] = lead.get("address") or ""
     job["bid_amount"] = TOTAL
     job["reference"] = lead.get("source_ref") or ""
     return job
+
+
+def job_for_job_lead(job_lead: dict) -> dict:
+    """Shape a permit/job_leads row for the universal document builders."""
+    addr = ", ".join([x for x in [job_lead.get("address"), job_lead.get("city"), job_lead.get("state")] if x])
+    contact = (job_lead.get("owner_contact") or "").strip()
+    return {
+        "id": int(job_lead["id"]),
+        "source": "job_lead",
+        "name": (job_lead.get("work_type") or job_lead.get("job_description") or "Permit job").strip()[:120],
+        "location": addr,
+        "contact_name": job_lead.get("contractor_name") or "",
+        "contact_email": contact if "@" in contact else "",
+        "contact_phone": contact if "@" not in contact else "",
+        "bid_amount": TOTAL,
+        "owner": job_lead.get("contractor_name") or "",
+        "description": job_lead.get("job_description") or "",
+        "reference": job_lead.get("permit_number") or "",
+    }
 
 
 def attach_documents(conn, lead: dict) -> dict:
