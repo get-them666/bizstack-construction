@@ -4,6 +4,156 @@
 
 ---
 
+## 2026-12-14 — Session 64: Permit-Lead Documents On The Card And In The Portal
+
+Owner asked that the Virginia Beach quote and scope of work live on Andrew's
+lead card (so they can be opened from the card) and appear in the client portal.
+
+**Root cause:** the portal reads `bid_documents` keyed by `bid_id`
+(`portal_service.portal_data`), but permit-sourced leads have no bid. The
+existing `full_onboarding_flow` generated PDFs and emailed them without ever
+storing a `bid_documents` row, so even a converted lead's portal showed
+"No documents have been shared yet."
+
+**Changes:**
+- `job_documents.py` — `ensure_synthetic_bid()`: creates or returns the same
+  `project_<lead_id>_bid_id` anchor already used by signing/portal provisioning,
+  without drafting or sending any message.
+- `lead_documents.py` (new) — approved two-item estimate ($1,650 + $6,350,
+  $7,950 together) rendered as SOW, itemized quote and contract and stored on
+  that bid with `supersede=True`. No customer identifiers are hardcoded; names
+  and address are read from the lead row.
+- `construction_main.py` — `POST /api/leads/{lead_id}/prepare-documents`
+  (prepare only: no email, SMS or AI call) and an owner-only
+  `GET /leads/{lead_id}/documents/{doc_id}`; the lead workspace now passes the
+  attached documents and portal bid id to its template.
+- `templates/construction/lead_workspace.html` — "Documents & client portal"
+  section with a generate/attach button, the three file links and an owner
+  preview of exactly what the client sees.
+- `build_bid_documents.py` — itemized subtitle was hardcoded to
+  "Hallway, runner and bathroom renovation"; it now uses the job name.
+- `test_lead_documents.py` (new) — pins the synthetic-bid key, the three stored
+  slots, that preparation sends nothing, the itemized title/price, and that
+  `portal_data()` returns the attached files.
+
+**Not done:** nothing was deployed, no portal account was created in production,
+and no email/SMS was sent. The button must be pressed on the lead card before
+documents exist. Quote PDF/Markdown remain local prepare-only files; no customer
+PII was committed.
+
+**Gate:** 8/8 focused tests pass; compile and pyflakes clean for new code (only
+pre-existing warnings remain). Full gate still unavailable on Windows: the
+script calls `./venv/bin/python`, and the suite has the pre-existing
+`dropdb`/`createdb` and UnicodeDecodeError environment failures.
+
+---
+
+## 2026-12-14 — Session 63: Labor-Hour Calibration (Calendar Days Are Not Billable Hours)
+
+Owner directed a calibration of multi-step interior carpentry/drywall estimating:
+calendar duration must not be converted to billable hours at 8 h/day, and a standard
+~7 ft x 9 ft partition wall must benchmark at 18-24 **active** hours rather than
+32-40 full-day hours. The trigger was the Virginia Beach partition-wall quote, whose
+4-5 calendar days had been reading as a much larger labor allowance.
+
+**Changes proposed in this patch (not yet applied):**
+- `AGENTS.md` - new section 12 pins the rule: per-task active hours, separate
+  calendar span, flat $150 trip fee for short return visits, 18-24 h base for the
+  small partition wall, complexity as a named add-on.
+- `construction_knowledge.md` - section 16 takeoff step 5 and a task-hour table;
+  section 19 market-rate page gets the same benchmark next to the $100-$135/hr
+  skilled-carpentry band.
+- `labor_estimating.py` - single source of truth for the task hours and the trip
+  fee, so doc prose and any future quote code cannot drift.
+- `test_labor_estimating.py` - regression test: 4-5 calendar days x 8 is rejected,
+  base stays 18-24 h, stair modifier adds without changing calendar days, and a
+  short return visit costs the flat fee rather than eight hours.
+
+**Guardrails explicitly preserved:** 36 in minimum clear stair width, 10 in minimum
+tread depth, field-measurement flags before door ordering, 10% material waste, 25%
+material O&P, and every published scope exclusion. No code check is relaxed.
+
+**Not changed by this patch:** the customer-facing quote prices ($1,650 / $6,350 /
+$7,950) and the existing PDF/Markdown. The old prices were built on the larger
+day-based labor allowance; reprice or rewrite those documents only on separate
+approval. Session 62's "open" note about address/permit is resolved from the
+production lead record; those details are intentionally not repeated here (PII).
+
+## 2026-12-14 — Session 62: Virginia Beach French Doors + Partition Wall Estimate
+
+Owner requested a scope of work and two separate prices for a Virginia Beach
+permit-sourced homeowner job. Documents only — no application code, no database
+rows, no outbound message.
+
+**Deliverables**
+- `docs/quotes/2026-12-14-virginia-beach-french-doors-and-wall.pdf` — branded
+  4-page estimate (Quotes A and B, materials, exclusions, stair code note,
+  pricing summary, payment terms, signature block).
+- Same content as `.md` for editing.
+- `docs/quotes/build_vb_french_doors_quote.py` renders both from one data
+  structure so the Markdown and PDF cannot drift.
+
+**Quotes**
+- **A — French doors, existing 52 in x 80 in opening, load-bearing wall:**
+  $1,650. Remove casing both faces, field-verify opening, set
+  homeowner-supplied pair, new casing, caulk/fill/trim enamel, one day.
+  Opening already exists, so no header or framing work is scoped.
+- **B — New 7'-0" x 9'-0" wall with 32 in x 80 in doorway, stair trim-back and
+  railing: $6,350.** 2x4 @ 16 in o.c. cut from 10 ft stock for the full 9 ft
+  height, double top plate, king/jack studs and a built-up header (two 2x6 with
+  a 1/2 in plywood spacer so it matches 2x4 wall thickness); three sheets 1/2 in
+  drywall both faces (horizontal seam); 1 gal primer + 1 gal paint; base + crown
+  ~40 lf; 1 qt trim enamel; railing removed, relocated on new blocking. 4 to 5
+  days.
+- **A + B together: $7,950** (one mobilization). Options: permit coordination
+  for the stair alteration +$450; hardware supply/install +$150 per door.
+
+**Owner-supplied (per owner):** both door units. Excluded from both prices.
+
+**Revision (same day):** owner supplied the exact framing cut sheet — 8 ×
+2×4×10', 4 × 2×4×8', 1 × 2×6×8' (cut in half for the doorway header) and a
+5.5 in × 41 in plywood strip to sandwich the header to 3-1/2 in. The list is
+now printed verbatim in Quote B. The 10 ft studs imply a 9 ft wall, so Quote B
+was changed from 96 in to 9 ft (108 in) and the document now flags the
+discrepancy: if the ceiling is really 8 ft, studs come from 8 ft stock and the
+drywall seam goes away. Framing allowance fell from ~$126 to ~$85; Quote B held
+at $6,350.
+
+**Second revision (same day):** trim-back corrected to **2 in off 4 treads** over
+the 4 ft run, not a full wall thickness. Document now says 2 in is the limit:
+4 treads over 4 ft is ~12 in per tread, and the code minimum tread depth is
+10 in, so 2 in lands exactly on the minimum. Width check becomes "stair must be
+38 in clear or wider" (36 in minimum after 2 in comes off), down from the
+earlier 40-1/2 in figure. Added a field check to stop and ask if the face will
+not land flush at 2 in. Price unchanged.
+
+**Pricing basis:** Hampton Roads skilled carpentry $100–$135/hr band
+(`construction_knowledge.md` §19) at $110/hr, 10% material waste, 25% O&P on
+materials. Not a supplier-verified price — owner to adjust rates before send.
+
+**Flags carried on the document**
+- 52 in treated as the rough opening; a 48 in pair fits, a true 52 in clear
+  opening needs a custom pair. Field measure before ordering.
+- Trimming 4-1/2 in of tread off the stair leaves 36 in clear only if the stair
+  is 40-1/2 in today. If narrower, the trim-back is refused and an offset wall
+  or half-wall is quoted separately. Virginia Beach Code Enforcement to confirm
+  whether the stair alteration needs a permit.
+- No electrical, flooring transition, structural beam over the stairwell, or
+  door finish in either quote.
+
+**Open**
+- Property address and permit number are blank in the document; the permit
+  email lives in `hello@bizstackperks.com` on production and was not readable
+  from this workstation (local `bizstack.db` is empty). Owner to paste the
+  address/permit line — one edit in the generator, then rerun.
+- Door sizes/styles and hardware confirmation are listed in "What we need from
+  you" on page 4.
+
+No deploy, no smoke run required (docs only). This workspace is not a git
+checkout (`git status` unavailable), so nothing was committed.
+
+---
+
 ## 2026-12-05 — Session 61: Batch Outbound Status Kills Poll-Induced Deadlocks
 
 **Root cause — fourth outage in 24 h from the leads page.**

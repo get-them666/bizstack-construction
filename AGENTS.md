@@ -209,3 +209,29 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
 - The Broom deploy dir `/opt/bizstack/hosts` is an **rsync target, not a git checkout**. Sync from `~/bizstack-hosts`, then rebuild `bizstack-hosts-1`; never `git pull` there.
 
 
+---
+
+## 12. Estimating: calendar days are not billable hours
+
+- **Never multiply total project calendar days by 8 h/day.** Calendar days include
+  overnight drying and curing (drywall mud coats, sanding, primer and paint) when
+  nobody is on site. Billable time is the sum of **active hands-on hours per trade
+  task**, not the length of the schedule.
+- Price drywall and paint as separate task hours: layout/protection, framing and
+  header, board hang, tape and three mud coats (with overnight dry between coats),
+  sand/detail, primer plus two wall coats, door set/hardware, trim/caulk/fill, and
+  cleanup. Show the calendar span separately so the homeowner understands why the
+  job runs several days with fewer billed hours.
+- A **short return visit** (2 active hours or less) is charged a flat trip/mobilization
+  fee, not an 8-hour day and not a second full mobilization. The benchmark fee is
+  $150 per short return visit; the owner may override it in the estimate.
+- A standard ~7 ft × 9 ft interior partition wall (framing, board, 3-coat
+  mud/tape/sand, pre-hung door and header, trim, paint) benchmarks at **18–24 active
+  labor hours**, not 32–40. Stairwell/railing interference, out-of-square framing,
+  high walls and similar complexity are documented add-ons on top of that base.
+- This calibration does not relax any guardrail: the 36 in minimum clear stair width,
+  the 10 in minimum tread depth, field-measurement flags before door ordering, 10%
+  material waste, 25% material O&P, and all published scope exclusions stay as they
+  are. A code check that cannot be met stops the job and goes back to the homeowner.
+
+

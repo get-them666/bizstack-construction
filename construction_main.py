@@ -74,6 +74,7 @@ import bid_costing
 import bid_scope_skeleton
 import bid_takeoff
 import job_documents
+import lead_documents
 import bid_contact
 import bid_notes
 import direct_deposit
@@ -5420,6 +5421,15 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
         )
         payments = cur.fetchall()
 
+    portal_bid_id = job_documents._synthetic_bid_id(db, lead_id)
+    documents = []
+    if portal_bid_id:
+        try:
+            documents = [d for d in bid_opportunities.list_documents(
+                db, portal_bid_id, _BID_COMPANY) if not d.get("superseded_at")]
+        except Exception as exc:
+            logger.warning("[leads] documents unavailable for lead %s: %s", lead_id, exc)
+
     return templates.TemplateResponse(
         request=request,
         name="lead_workspace.html",
@@ -5429,12 +5439,80 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
             "project": project,
             "activity": activity,
             "payments": payments,
+            "documents": documents,
+            "portal_bid_id": portal_bid_id,
             "statuses": LEAD_STATUSES,
             "status_labels": STATUS_LABELS,
             "progress_statuses": [stage for stage in LEAD_STATUSES if stage != "lost"],
             "default_deposit": lead_deposit_cents(db, lead) / 100,
         },
     )
+
+
+@app.post("/api/leads/{lead_id}/prepare-documents")
+async def lead_prepare_documents(lead_id: int, request: Request, db=Depends(get_db)):
+    """Generate and attach SOW / quote / contract to a lead and its portal.
+
+    Preparation only: this route sends no email, SMS or AI call. The documents
+    land on the synthetic bid that already anchors the client portal, so the
+    owner and the client see the same three files.
+    """
+    is_authed, _ = require_auth(request)
+    if not is_authed:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    visibility = source_visibility_clause("l")
+    with db.cursor() as cur:
+        cur.execute(
+            "SELECT l.* FROM leads l WHERE l.id = %s AND l.company = 'construction'"
+            + visibility + ";",
+            (lead_id,) + tuple(source_visibility_params()),
+        )
+        lead = cur.fetchone()
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    try:
+        result = lead_documents.attach_documents(db, lead)
+    except Exception as exc:
+        logger.warning("[leads] document preparation failed for lead %s: %s", lead_id, exc)
+        return RedirectResponse(
+            url=f"/leads/{lead_id}?documents_error=" + urllib.parse.quote(str(exc)[:200]),
+            status_code=status.HTTP_303_SEE_OTHER)
+    if not result.get("ok"):
+        return RedirectResponse(
+            url=f"/leads/{lead_id}?documents_error="
+                + urllib.parse.quote(result.get("error", "Preparation failed")[:200]),
+            status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(
+        url=f"/leads/{lead_id}?documents=" + str(len(result.get("documents") or [])),
+        status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.get("/leads/{lead_id}/documents/{doc_id}")
+async def lead_document_pdf(lead_id: int, doc_id: int, request: Request, db=Depends(get_db)):
+    """Owner-only download of a document attached to this lead's portal bid."""
+    is_authed, _ = require_auth(request)
+    if not is_authed:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    bid_id = job_documents._synthetic_bid_id(db, lead_id)
+    if not bid_id:
+        raise HTTPException(status_code=404, detail="Document not found")
+    with db.cursor() as cur:
+        cur.execute(
+            "SELECT filename, key FROM bid_documents "
+            "WHERE id = %s AND bid_id = %s AND company = %s AND superseded_at IS NULL;",
+            (doc_id, bid_id, _BID_COMPANY),
+        )
+        doc = cur.fetchone()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        body, _content_type = photo_store.read(doc.get("key") or "")
+    except Exception:
+        raise HTTPException(status_code=404, detail="Document file missing")
+    name = doc.get("filename") or "document.pdf"
+    return Response(content=body, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{name}"',
+                             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"})
 
 
 @app.get("/photo-quote", response_class=HTMLResponse)

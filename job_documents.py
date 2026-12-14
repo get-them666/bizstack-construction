@@ -355,6 +355,39 @@ def _synthetic_bid_id(conn, job_id: int):
         return None
 
 
+def ensure_synthetic_bid(conn, job_id: int, job: dict | None = None) -> int:
+    """Return (or create) the synthetic bid that anchors a non-bid job.
+
+    Portal access and ``bid_documents`` are both keyed by a bid id, so a lead or
+    project cannot own those rows directly. ``create_signing_request()`` makes
+    this anchor as a side effect, but document preparation must be able to make
+    it before any email is drafted -- hence this explicit, send-free helper.
+    The key is deliberately the same one ``_synthetic_bid_id()`` reads.
+    """
+    existing = _synthetic_bid_id(conn, job_id)
+    if existing:
+        return existing
+    job = job or {}
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO bid_opportunities "
+            "(company, name, location, contact_name, contact_email, bid_amount, status) "
+            "VALUES ('construction', %s, %s, %s, %s, %s, 'active') RETURNING id;",
+            (job.get("name", ""), job.get("location", ""),
+             job.get("contact_name", ""), job.get("contact_email", ""),
+             job.get("bid_amount", 0)),
+        )
+        row = cur.fetchone()
+        bid_id = int(row["id"] if isinstance(row, dict) else row[0])
+        cur.execute(
+            "INSERT INTO app_settings (key, value) VALUES (%s, %s) "
+            "ON CONFLICT (key) DO UPDATE SET value = %s;",
+            (f"project_{job_id}_bid_id", str(bid_id), str(bid_id)),
+        )
+    conn.commit()
+    return bid_id
+
+
 def provision_portal_account(conn, job: dict) -> dict:
     """Create or find the client portal account for this job's contact.
 

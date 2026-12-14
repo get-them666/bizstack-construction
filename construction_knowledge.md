@@ -546,9 +546,37 @@ or text a residential number without consent and a DNC check.
 2. Measure all areas from the plans (length × width for floors, perimeter × height for walls)
 3. Apply waste factors to material quantities
 4. Look up current material prices (use `estimate_materials` tool, never quote from memory)
-5. Apply labor rates (hours × crew rate, or per-unit labor costs)
+5. Apply labor rates to **active hands-on hours per task** - never `calendar days × 8`. Overnight drying/curing for mud coats, sanding, primer and paint is not billable; a short return visit (2 active hours or less) is a flat trip fee. The existing 10% material waste and 25% O&P rules are unchanged.
 6. Add markup for overhead and profit
 7. Present the total as a range, not a fixed number — always offer the free on-site estimate for exact pricing
+
+**Calendar days vs billable hours (interior carpentry + drywall):**
+
+- Calendar days measure the schedule, not labor. A 3-coat mud/tape/sand system with
+  overnight dry, followed by primer and two paint coats, typically spans 3-5 calendar
+  days while only 18-24 active hours are worked on a standard small partition wall.
+- Standard ~7 ft x 9 ft partition with one 32 in doorway, both faces drywalled,
+  pre-hung door set, base/crown and paint:
+
+  | Task | Active hours (low-high) |
+  |---|---|
+  | Layout and protection | 1.0 - 1.0 |
+  | Framing, plates, jack/king studs and header | 5.5 - 6.0 |
+  | Hang drywall, cut around doorway | 2.0 - 3.0 |
+  | Tape and three mud coats (active time only) | 2.0 - 3.0 |
+  | Sand and detail | 1.5 - 2.0 |
+  | Primer plus two wall coats (active time only) | 2.0 - 3.0 |
+  | Pre-hung door and hardware | 1.5 - 2.0 |
+  | Base/crown, caulk and nail fill | 2.0 - 3.0 |
+  | Final cleanup | 0.5 - 1.0 |
+  | **Base total** | **18.0 - 24.0** |
+
+- Add documented modifiers where applicable: stair/railing interference with tread
+  trim-back +3-5 active hours; concealed or out-of-square framing by change order.
+  Never recover those hours by inflating the calendar-day count.
+- Short return visits (2 active hours or less) are a flat $150 trip/mobilization fee,
+  not an 8-hour day. One full mobilization covers a job done in a single continuous
+  visit.
 
 ---
 
@@ -703,6 +731,16 @@ If a project's gross margin is below 25%, it's probably not profitable after ove
 **Skilled Carpentry / Framing / Drywall / Tile / Flooring:**
 - Rate: **$100–$135/hr**
 - Use for: custom trim, built-ins, framing walls, hanging drywall, tiling, hardwood/LVP installation, crown molding, wainscoting
+
+**Small partition wall benchmark (about 7 ft × 9 ft, one doorway, both faces):**
+- **18–24 active hands-on hours** for framing, board hang, three-coat mud/tape/sand,
+  pre-hung door and header, trim and paint - not 32–40 billable hours.
+- The same job typically spans **3–5 calendar days** because mud, sanding, primer
+  and paint need overnight dry. Calendar days are **not** multiplied by 8 h/day.
+- Stairwell/railing interference adds 3–5 active hours; other complexity is quoted
+  as a named add-on. Short return visits are a flat $150 trip fee, not a day.
+- Material waste (+10%) and material O&P (25% standard) still apply as written below.
+
 
 **Licensed MEP Trades (Electrical / Plumbing / HVAC):**
 - Rate: **$135–$175/hr** (+ permit fees where applicable)
