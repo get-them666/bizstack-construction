@@ -132,7 +132,7 @@
                 <p class="text-sm font-bold text-slate-900">${{ "{:,.2f}".format(i.amount or 0) }}</p>
                 {{ pill(i.status) }}
                 {% if i.due and i.due > 0 %}
-                <a href="/portal/pay/{{ d.bid.id }}/{{ i.id }}" class="mt-1 inline-flex px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold hover:bg-indigo-500">{% if is_preview %}Card pay link{% else %}Pay{% endif %}</a>
+                <a href="{{ i.public_pay_url or ('/portal/pay/' ~ d.bid.id ~ '/' ~ i.id) }}" class="mt-1 inline-flex px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold hover:bg-indigo-500">{% if is_preview %}Card pay link{% else %}Pay{% endif %}</a>
                 {% endif %}
               </div>
             </div>
@@ -267,11 +267,11 @@
           {% if d.payable %}
           <div class="mt-3 space-y-2">
             {% for i in d.payable %}
-            <a href="/portal/pay/{{ d.bid.id }}/{{ i.id }}" class="flex items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 hover:bg-indigo-100">
+            <a href="{{ i.public_pay_url or ('/portal/pay/' ~ d.bid.id ~ '/' ~ i.id) }}" class="flex items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 hover:bg-indigo-100">
               <div>
                 <p class="text-sm font-semibold text-indigo-900">Pay {{ i.invoice_number or 'Invoice' }} by card</p>
                                 <p class="text-xs text-indigo-700">{{ i.description or 'Invoice' }} - Amount due ${{ '{:,.2f}'.format(i.due|float) }}</p>
-                {% if is_preview %}<p class="text-[11px] text-indigo-700 break-all mt-1">https://{{ co.domain }}/portal/pay/{{ d.bid.id }}/{{ i.id }}</p>{% endif %}
+                {% if is_preview %}<p class="text-[11px] text-indigo-700 break-all mt-1">{{ i.public_pay_url or ('https://' ~ co.domain ~ '/portal/pay/' ~ d.bid.id ~ '/' ~ i.id) }}</p>{% endif %}
               </div>
               <span class="text-sm font-bold text-indigo-700">Pay now →</span>
             </a>

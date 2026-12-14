@@ -124,9 +124,11 @@
   btn.addEventListener("click", async function () {
     btn.disabled = true;
     var original = btn.textContent;
-    btn.textContent = "Opening secure card form…";
+    btn.textContent = "Opening secure card form...";
     try {
-      var sres = await fetch("/portal/pay/" + btn.dataset.bid + "/" + btn.dataset.invoice + "/session", {
+      var tok = new URLSearchParams(window.location.search).get("token") || "";
+      var qs = tok ? ("?token=" + encodeURIComponent(tok)) : "";
+      var sres = await fetch("/portal/pay/" + btn.dataset.bid + "/" + btn.dataset.invoice + "/session" + qs, {
         method: "POST", headers: { "Accept": "application/json" }
       });
       var session = await sres.json();
@@ -157,7 +159,7 @@
       say("warn", "Payment captured — recording it now…");
 
       var body = new URLSearchParams({ payment_id: result.payment_id, session_id: session.session_id });
-      var cres = await fetch("/portal/pay/" + btn.dataset.bid + "/" + btn.dataset.invoice + "/confirm", {
+      var cres = await fetch("/portal/pay/" + btn.dataset.bid + "/" + btn.dataset.invoice + "/confirm" + qs, {
         method: "POST", headers: { "Accept": "application/json" }, body: body
       });
       var confirmed = await cres.json();

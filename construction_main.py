@@ -5474,7 +5474,7 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
                 )
                 inv = cur.fetchone()
             if inv and float(inv.get("due") or 0) > 0:
-                portal_card_pay_url = f"https://{company()['domain']}/portal/pay/{linked_bid['id']}/{inv['id']}"
+                portal_card_pay_url = _portal_pay_link(db, linked_bid['id'], inv['id'])
                 portal_card_pay_label = f"Invoice {inv.get('invoice_number') or inv['id']}"
         except Exception:
             pass
@@ -20048,8 +20048,14 @@ def _decorate_portal_data(data: dict) -> dict:
     """Add per-invoice amount due so the template does not do money maths."""
     if not data:
         return data
+    bid_id = (data.get("bid") or {}).get("id")
     for inv in data.get("invoices") or []:
         inv["due"] = portal_service.amount_due(inv)
+        if bid_id and inv.get("id"):
+            try:
+                inv["public_pay_url"] = _portal_pay_link(None, bid_id, inv["id"])
+            except Exception:
+                inv["public_pay_url"] = f"/portal/pay/{bid_id}/{inv['id']}"
     data["payable"] = portal_service.open_invoices(data.get("invoices") or [])
     return data
 
@@ -20064,6 +20070,26 @@ def _parse_payment_reference(reference: str):
     if not match:
         return None
     return int(match.group(1)), int(match.group(2))
+
+
+def _portal_pay_token(bid_id: int, invoice_id: int, days: int = 30) -> str:
+    return auth_service.sign_token({"t": "portal_pay", "bid": int(bid_id), "inv": int(invoice_id),
+                                    "exp": time.time() + days * 86400})
+
+
+def _portal_pay_from_token(token: str, bid_id: int, invoice_id: int) -> bool:
+    payload = auth_service.verify_token((token or "").strip())
+    if not payload or payload.get("t") != "portal_pay":
+        return False
+    try:
+        return int(payload.get("bid")) == int(bid_id) and int(payload.get("inv")) == int(invoice_id)
+    except (TypeError, ValueError):
+        return False
+
+
+def _portal_pay_link(db, bid_id: int, invoice_id: int) -> str:
+    token = _portal_pay_token(bid_id, invoice_id)
+    return f"https://{company()['domain']}/portal/pay/{int(bid_id)}/{int(invoice_id)}?token={token}"
 
 
 def _apply_card_payment(db, *, bid_id: int, invoice_id: int, payment_id: str,
@@ -20204,13 +20230,22 @@ async def _notify_card_payment(db, bid_id: int, invoice_id: int, amount: float,
 @app.get("/portal/pay/{bid_id}/{invoice_id}", response_class=HTMLResponse)
 async def portal_pay_page(bid_id: int, invoice_id: int, request: Request,
                           db=Depends(get_db)):
+    token = (request.query_params.get("token") or "").strip()
+    token_ok = _portal_pay_from_token(token, bid_id, invoice_id)
     client = _require_portal_client(request, db)
-    if not client:
+    if not client and not token_ok:
         return RedirectResponse(url="/portal/login", status_code=status.HTTP_303_SEE_OTHER)
-    if client.get("must_change_password"):
+    if client and client.get("must_change_password") and not token_ok:
         return RedirectResponse(url="/portal/account?first=1", status_code=status.HTTP_303_SEE_OTHER)
-    inv = portal_service.invoice_for_client(
-        db, int(client["id"]), client["email"], bid_id, invoice_id)
+    inv = None
+    if client:
+        inv = portal_service.invoice_for_client(
+            db, int(client["id"]), client["email"], bid_id, invoice_id)
+    if not inv and token_ok:
+        for candidate in bid_costing.list_invoices(db, bid_id, _BID_COMPANY):
+            if int(candidate["id"]) == int(invoice_id):
+                inv = candidate
+                break
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
     try:
@@ -20254,26 +20289,36 @@ async def portal_pay_page(bid_id: int, invoice_id: int, request: Request,
 @app.post("/portal/pay/{bid_id}/{invoice_id}/session")
 async def portal_pay_session(bid_id: int, invoice_id: int, request: Request,
                              db=Depends(get_db)):
+    token = (request.query_params.get("token") or "").strip()
+    token_ok = _portal_pay_from_token(token, bid_id, invoice_id)
     client = _require_portal_client(request, db)
-    if not client:
+    if not client and not token_ok:
         return JSONResponse(status_code=401, content={"ok": False, "error": "Sign in again."})
-    inv = portal_service.invoice_for_client(
-        db, int(client["id"]), client["email"], bid_id, invoice_id)
+    inv = None
+    if client:
+        inv = portal_service.invoice_for_client(
+            db, int(client["id"]), client["email"], bid_id, invoice_id)
+    if not inv and token_ok:
+        for candidate in bid_costing.list_invoices(db, bid_id, _BID_COMPANY):
+            if int(candidate["id"]) == int(invoice_id):
+                inv = candidate
+                break
     if not inv:
         return JSONResponse(status_code=404, content={"ok": False, "error": "Invoice not found"})
     due = portal_service.amount_due(inv)
     if due <= 0:
         return JSONResponse(status_code=400, content={"ok": False, "error": "This invoice is already paid."})
     try:
+        token_q = f"&token={urllib.parse.quote(token)}" if token else ""
         session = await asyncio.to_thread(
             zoho_payments.create_session, due,
-            description=(f"{company()['name']} — {inv.get('description') or 'Project payment'}"),
+            description=(f"{company()['name']} - {inv.get('description') or 'Project payment'}"),
             invoice_number=(inv.get("invoice_number") or f"INV-{invoice_id}"),
             reference=_payment_reference(bid_id, invoice_id),
-            email=client.get("email") or "", name=client.get("name") or "",
-            success_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}?paid=1",
+            email=(client or {}).get("email") or "", name=(client or {}).get("name") or "",
+            success_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}?paid=1{token_q}",
             failure_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}"
-                        "?error=The+card+payment+did+not+complete",
+                        f"?error=The+card+payment+did+not+complete{token_q}",
             setting=_setting_getter(db))
     except zoho_payments.ZohoPaymentsError as exc:
         return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})
@@ -20298,11 +20343,20 @@ async def portal_pay_session(bid_id: int, invoice_id: int, request: Request,
 async def portal_pay_confirm(bid_id: int, invoice_id: int, request: Request,
                              payment_id: str = Form(""), session_id: str = Form(""),
                              db=Depends(get_db)):
+    token = (request.query_params.get("token") or "").strip()
+    token_ok = _portal_pay_from_token(token, bid_id, invoice_id)
     client = _require_portal_client(request, db)
-    if not client:
+    if not client and not token_ok:
         return JSONResponse(status_code=401, content={"ok": False, "error": "Sign in again."})
-    inv = portal_service.invoice_for_client(
-        db, int(client["id"]), client["email"], bid_id, invoice_id)
+    inv = None
+    if client:
+        inv = portal_service.invoice_for_client(
+            db, int(client["id"]), client["email"], bid_id, invoice_id)
+    if not inv and token_ok:
+        for candidate in bid_costing.list_invoices(db, bid_id, _BID_COMPANY):
+            if int(candidate["id"]) == int(invoice_id):
+                inv = candidate
+                break
     if not inv:
         return JSONResponse(status_code=404, content={"ok": False, "error": "Invoice not found"})
     session_row = portal_service.session_for_invoice(db, session_id, bid_id, invoice_id)
