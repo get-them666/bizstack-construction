@@ -463,7 +463,7 @@ def _fmt_qty(v) -> str:
 def build_itemized_pricing(bid: dict, costs: list[dict]) -> bytes:
     pdf = _new_pdf("Itemized pricing", bid)
     _title_block(pdf, "ITEMIZED PRICING", bid,
-                 "Hallway, runner and bathroom renovation")
+                 str(bid.get("name") or "Project pricing"))
     _party_block(pdf, bid)
 
     ordered = sorted(costs, key=lambda x: x.get("id") or 0)

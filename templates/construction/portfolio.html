@@ -19,6 +19,21 @@
     ("landscaping-outdoor-living", "Landscaping & Outdoor Living", "Patio and outdoor space")
 ] %}
 
+{% set recent = [
+    ("kitchen-white-flowers.jpg", "White kitchen with a marble island and pendant lighting"),
+    ("kitchen-farm-sink.jpg", "White kitchen with a farmhouse sink and wood island"),
+    ("kitchen-stainless.jpg", "Kitchen with stainless appliances and a large island"),
+    ("kitchen-island.jpg", "Kitchen island with seating and stone counters"),
+    ("kitchen-peninsula.jpg", "White kitchen with a peninsula and pendant lights"),
+    ("bath-marble.jpg", "Bathroom with a marble shower and freestanding tub"),
+    ("bath-platform-tub.jpg", "Bathroom with a platform tub and glass shower"),
+    ("bath-blue-door.jpg", "Bathroom with a blue door and walk-in shower"),
+    ("bath-dark-vanity.jpg", "Bathroom with a dark vanity and tiled shower"),
+    ("deck-cable.jpg", "Deck with cable railing and an angled corner"),
+    ("deck-pergola.jpg", "Pergola deck with a privacy screen"),
+    ("addition-exterior.jpg", "Two-story home addition exterior")
+] %}
+
 <section class="bg-gradient-to-br from-slate-900 to-indigo-900 text-white">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-20">
         <p class="text-sm font-bold text-indigo-300 uppercase tracking-widest">Our work</p>
@@ -64,6 +79,21 @@
             {% endfor %}
         </div>
         <p class="mt-10 text-center text-sm text-slate-500">Want to see work like yours? Ask us for references from projects in your area — we'll happily connect you with past clients.</p>
+    </div>
+</section>
+
+<section class="py-16 bg-white border-t border-slate-200">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <p class="text-sm font-bold text-indigo-600 uppercase tracking-widest">Recent work</p>
+        <h2 class="text-3xl font-black tracking-tight mt-2">A closer look at the finish work.</h2>
+        <p class="mt-3 text-slate-600 max-w-2xl">Kitchens, baths, decks and additions from recent jobs across {{ co.service_area }}.</p>
+        <div class="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {% for image, alt in recent %}
+            <figure class="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 shadow-sm">
+                <img src="/static/listing/recent/{{ image }}" alt="{{ alt }}" loading="lazy" decoding="async" class="w-full h-64 object-cover">
+            </figure>
+            {% endfor %}
+        </div>
     </div>
 </section>
 

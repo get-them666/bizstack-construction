@@ -45,6 +45,11 @@ INVOICE_STATUSES = ["draft", "sent", "partial", "paid", "void"]
 
 TERMINAL_STATUSES = ["won", "lost", "withdrawn"]
 
+# Idempotent DDL runs at most once per process. Request handlers call this too,
+# and an ALTER TABLE takes an ACCESS EXCLUSIVE lock: one slow read transaction
+# is enough to queue every later query behind it and freeze the event loop.
+_SCHEMA_READY = False
+
 
 def _now():
     return datetime.now(timezone.utc)
@@ -78,8 +83,11 @@ def _table_exists(conn, name: str) -> bool:
 
 
 # --- schema ------------------------------------------------------------------
-def ensure_accounting_schema(conn) -> None:
-    """Idempotent. Safe on every boot."""
+def ensure_accounting_schema(conn, force: bool = False) -> None:
+    """Idempotent. Safe on every boot, and a no-op after the first pass."""
+    global _SCHEMA_READY
+    if _SCHEMA_READY and not force:
+        return
     with conn.cursor() as cur:
         cur.execute("""
             CREATE TABLE IF NOT EXISTS bid_costs (
@@ -200,6 +208,7 @@ def ensure_accounting_schema(conn) -> None:
                             "FOREIGN KEY (bid_id) REFERENCES bid_opportunities(id) "
                             "ON DELETE SET NULL")
     conn.commit()
+    _SCHEMA_READY = True
 
 
 # --- A. cost and margin ------------------------------------------------------

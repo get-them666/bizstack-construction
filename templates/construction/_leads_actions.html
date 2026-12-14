@@ -10,6 +10,37 @@
         <button type="submit" class="px-4 py-2.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors">Fire all drafts</button>
     </form>
 
+    {# The click releases the queue in the background, one email every 20s, so
+       the page comes back immediately. Poll the bot health endpoint while a
+       sweep is running to show the owner how far it has got. #}
+    <div id="fire-all-out" class="hidden w-full bg-white rounded-xl border border-slate-200 p-3 text-xs text-slate-700"></div>
+    <script>
+    (function () {
+        var out = document.getElementById('fire-all-out');
+        if (!out || !window.fetch) return;
+        function tick() {
+            fetch('/api/bot/health', { headers: { 'accept': 'application/json' }, credentials: 'same-origin' })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (d) {
+                    var f = d && d.fire_all;
+                    if (!f) return;
+                    if (f.running) {
+                        out.classList.remove('hidden');
+                        out.textContent = 'Sending ' + f.sent + ' of ' + (f.pending || '?') +
+                            ' — ' + f.attempted + ' tried, ' + f.skipped + ' skipped. One every 20 seconds.';
+                        setTimeout(tick, 5000);
+                    } else if (f.finished_at) {
+                        out.classList.remove('hidden');
+                        out.textContent = 'Last sweep: ' + f.sent + ' sent, ' + f.skipped +
+                            ' skipped' + (f.error ? ' — ' + f.error : '') + '.';
+                    }
+                })
+                .catch(function () {});
+        }
+        tick();
+    })();
+    </script>
+
     {# CSV of every lead with a street address, for mailing and for working the
        list offline. #}
     <a href="/api/leads/addresses.csv?company=construction"

@@ -42,7 +42,7 @@ try:
 except ImportError:  # psycopg_pool is optional; falls back to per-request connections
     ConnectionPool = None
 from fastapi import FastAPI, Request, Form, UploadFile, File, Query, Response, Depends, HTTPException, status, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import aiosmtplib
@@ -74,6 +74,7 @@ import bid_costing
 import bid_scope_skeleton
 import bid_takeoff
 import job_documents
+import lead_documents
 import bid_contact
 import bid_notes
 import direct_deposit
@@ -92,9 +93,14 @@ import supplier_prices
 import ledger
 import ledger_sync
 import ledger_bridge
+import tax_export
 import funding_referrals
 import bid_opportunities
 import bid_sources
+import bid_housekeeping
+import bid_outcome_detect
+import bid_followup
+import tour_share
 from signalwire_service import SignalWireService, e164 as _e164_number
 import vapi_service
 import zoho_sync
@@ -127,7 +133,6 @@ import pnc_importer
 import pdl_contact_service
 import resimply_service
 import leads_db
-import lead_alert
 import tidy_service
 # Lead pipeline (lifecycle, intake, work queue, store). Vendored in this repo at
 # bizstack_leads/ -- it is this company's own code, not a dependency on another
@@ -436,8 +441,118 @@ def _money(value):
         return "—"
 
 
+def _owner_quote_alert(
+    *, lead_id: int, name: str = "", phone: str = "", email: str = "",
+    service: str = "", address: str = "", source: str = "",
+    quote_range: str = "", message: str = "", created_at=None,
+) -> dict:
+    """Email + SMS the owner about one quote request. Never raises.
+
+    Runs in a daemon thread via ``_notify_owner_quote_bg``. A transport failure
+    is logged and returns False; it must never affect the customer's quote
+    response or the lead row.
+    """
+    result = {"email": 0, "email_sent": 0, "sms": False, "error": ""}
+    when = (created_at or datetime.now(timezone.utc)).astimezone(APP_TZ)
+    when_label = when.strftime("%b %d, %Y %-I:%M %p %Z")
+    owner_targets = [
+        t.strip() for t in (
+            os.getenv("NOTIFY_EMAIL") or os.getenv("ADMIN_EMAIL")
+            or company().get("email") or ""
+        ).split(",") if t.strip()
+    ]
+    range_line = quote_range or "see the lead card"
+
+    try:
+        cfg = documents_service.smtp_config_from_env()
+        if not documents_service.smtp_configured(cfg):
+            raise RuntimeError("email transport not configured")
+        subject = (
+            f"New BuildStack quote #{lead_id} — {name or 'New inquiry'}"
+            + (f" — {service}" if service else "")
+        )[:180]
+        body = "\n".join([
+            f"New quote request #{lead_id}",
+            f"Submitted: {when_label}",
+            f"Name: {name or '—'}",
+            f"Phone: {phone or '—'}",
+            f"Email: {email or '—'}",
+            f"Service: {service or '—'}",
+            f"Ballpark: {range_line}",
+            f"Address: {address or '—'}",
+            f"Source: {source or '—'}",
+            "",
+            (f"Customer note: {message[:800]}" if message else ""),
+            "",
+            f"Open the lead: https://{company()['domain']}/leads/{lead_id}",
+        ])
+        for to in owner_targets:
+            result["email"] += 1
+            try:
+                delivered = auto_reply.run_coro(
+                    documents_service.send_email(cfg, to, subject, body)
+                )
+                if delivered:
+                    result["email_sent"] += 1
+                    print(f"[quote-alert] emailed {to} for lead #{lead_id}", flush=True)
+                else:
+                    result["error"] = f"email to {to} not delivered"
+                    print(f"⚠️ [quote-alert] email to {to} not delivered for lead #{lead_id}", flush=True)
+            except Exception as exc:  # noqa: BLE001
+                result["error"] = str(exc)[:200]
+                print(f"⚠️ [quote-alert] email to {to} failed for lead #{lead_id}: {exc}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = str(exc)[:200]
+        print(f"⚠️ [quote-alert] email path failed for lead #{lead_id}: {exc}", flush=True)
+
+    mobile = (os.getenv("OWNER_MOBILE") or "").strip()
+    if mobile:
+        sms = (
+            f"New BuildStack quote #{lead_id}: {name or 'New inquiry'}"
+            + (f", {phone}" if phone else "")
+            + (f" — {service}" if service else "")
+            + (f" — {range_line}" if quote_range else "")
+        )[:300]
+        try:
+            sw = SignalWireService()
+            if not sw.is_configured():
+                print(f"⚠️ [quote-alert] SMS skipped for lead #{lead_id}: SignalWire not configured", flush=True)
+            elif sw.send_sms(mobile, sms):
+                result["sms"] = True
+                print(f"[quote-alert] SMS sent to owner for lead #{lead_id}", flush=True)
+            else:
+                print(f"⚠️ [quote-alert] SMS to owner failed for lead #{lead_id}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"⚠️ [quote-alert] SMS path failed for lead #{lead_id}: {exc}", flush=True)
+    else:
+        print(f"⚠️ [quote-alert] OWNER_MOBILE not set; SMS skipped for lead #{lead_id}", flush=True)
+    return result
+
+
+def _notify_owner_quote_bg(**kwargs) -> None:
+    """Start the owner email/SMS alert without blocking the customer response."""
+    try:
+        threading.Thread(
+            target=_owner_quote_alert, kwargs=kwargs, daemon=True,
+            name=f"quote-alert-{kwargs.get('lead_id', 'new')}",
+        ).start()
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠️ [quote-alert] could not start notification thread: {exc}", flush=True)
+
+
 templates.env.filters["money"] = _money
 templates.env.filters["bid_notes"] = bid_notes.format_notes
+# Plain-text twin of bid_notes for the raw view: same decode/strip pass, no
+# added markup, so the "Raw email text" panel cannot show encoded padding.
+templates.env.filters["bid_notes_text"] = bid_notes.sanitize
+
+
+def _bid_due_filter(bid) -> dict:
+    """One due-date answer for both the board and the card."""
+    return bid_opportunities.due_state(bid.get("status"), bid.get("due_date"))
+
+
+templates.env.filters["bid_due"] = _bid_due_filter
 
 
 
@@ -513,6 +628,11 @@ def _transport_health_loop() -> None:
                     cfg, to, subject, body.replace("\n", "<br>")))
 
             _probe_external_limits()
+            try:
+                import outbound_watchdog
+                outbound_watchdog.check_and_record()
+            except Exception as exc:  # noqa: BLE001 - a monitor must never kill the loop
+                print(f"[transport-health] outbound watchdog failed: {exc}", flush=True)
             transport_health.maybe_alert(_notify)
         except Exception as exc:  # noqa: BLE001 - a monitor must never kill the app
             print(f"[transport-health] loop error: {exc}", flush=True)
@@ -1030,7 +1150,10 @@ async def lifecycle(app: FastAPI):
     # seeded at boot: live pipeline does not belong in version control.
     try:
         with psycopg.connect(db_url, row_factory=dict_row) as conn:
-            bid_opportunities.ensure_schema(conn)
+            # Boot is the one place the DDL must always run. Request handlers call
+            # these too and rely on the once-per-process guard, but the guard must
+            # never decide that a deploy's new columns were "already handled".
+            bid_opportunities.ensure_schema(conn, force=True)
             direct_deposit.ensure_schema(conn)
             letter_batches.ensure_schema(conn)
             login_throttle.ensure_schema(conn)
@@ -1040,7 +1163,7 @@ async def lifecycle(app: FastAPI):
             # bid_opportunities with outcome columns and a projects FK, so it
             # runs after. takeoff and supplier_prices are independent of each
             # other and guard their own FKs.
-            bid_costing.ensure_accounting_schema(conn)
+            bid_costing.ensure_accounting_schema(conn, force=True)
             change_orders.ensure_schema(conn)
             takeoff.ensure_schema(conn)
             supplier_prices.ensure_schema(conn)
@@ -1285,6 +1408,14 @@ async def lifecycle(app: FastAPI):
         bid_autopilot.start()
     except Exception as exc:
         print(f"[bid-autopilot] could not start: {exc}", flush=True)
+
+    # Bid housekeeping: archive unbid work whose date has passed and record one
+    # reminder per aging submitted bid. BID_EXPIRY_AUTO gates the writes so a
+    # deploy cannot rewrite the board before the owner has approved it.
+    try:
+        bid_housekeeping.start()
+    except Exception as exc:
+        print(f"[bid-housekeeping] could not start: {exc}", flush=True)
 
     try:
         yield
@@ -3669,6 +3800,7 @@ async def robots_txt(request: Request):
         "Disallow: /appearance\n"
         "Disallow: /copilot\n"
         "Disallow: /login\n"
+        "Disallow: /tour/\n"
         "\n"
         f"Sitemap: {base}/sitemap.xml\n"
     )
@@ -3692,6 +3824,50 @@ async def sitemap_xml(request: Request):
         + "</urlset>\n"
     )
     return Response(content=body, media_type="application/xml")
+
+
+# --- Unlisted product tour ----------------------------------------------------
+# One share link for prospects/investors. Nothing links here: no navbar, no
+# footer, no sitemap entry, and robots.txt disallows /tour/. The token is read
+# from the environment and compared in constant time; an unset token disables
+# the route entirely.
+def _tour_token_ok(token: str) -> bool:
+    expected = (os.getenv("TOUR_SHARE_TOKEN") or "").strip()
+    if not expected:
+        return False
+    return secrets.compare_digest((token or "").encode("utf-8"),
+                                  expected.encode("utf-8"))
+
+
+@app.get("/tour/{token}", response_class=HTMLResponse)
+async def tour_page(token: str, request: Request):
+    if not _tour_token_ok(token):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        content = tour_share.render(token)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("tour render failed: %s", exc)
+        raise HTTPException(status_code=404, detail="Not found")
+    response = templates.TemplateResponse(
+        request=request, name="tour.html", context={"tour_html": content})
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    response.headers["Cache-Control"] = "private, max-age=300"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/tour/{token}/images/{filename}")
+async def tour_image(token: str, filename: str):
+    if not _tour_token_ok(token):
+        raise HTTPException(status_code=404, detail="Not found")
+    path = tour_share.image_path(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(
+        path, media_type="image/jpeg",
+        headers={"X-Robots-Tag": "noindex, nofollow",
+                 "Cache-Control": "private, max-age=86400",
+                 "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/marketing", response_class=HTMLResponse)
@@ -3739,6 +3915,23 @@ async def marketing_page(request: Request, db=Depends(get_db)):
         "projects": projects,
         "channels": social_media.CHANNELS,
         "copy_blocks": copy_blocks,
+    })
+
+
+@app.get("/vendors", response_class=HTMLResponse)
+async def vendors_page(request: Request, db=Depends(get_db)):
+    """Property managers who can hand us make-readies.
+
+    Separate from leads on purpose: these are B2B prospects and must never be
+    enrolled in a customer sequence.
+    """
+    require_admin(request)
+    import vendor_outreach
+
+    vendor_outreach.seed(db)
+    return templates.TemplateResponse(request=request, name="vendors.html", context={
+        "user": {"email": require_auth(request)[1]},
+        "targets": vendor_outreach.list_targets(db),
     })
 
 
@@ -4018,9 +4211,9 @@ async def submit_lead(
     if not created:
         return JSONResponse(content={"status": "success", "lead_id": lead_id, "duplicate": True})
 
-    # --- 2. SQLite mirror (isolated from notification failures) --------
+    # --- 2. SQLite mirror (best-effort; never blocks the lead) ----------
     try:
-        sqlite_id = leads_db.insert_lead(
+        leads_db.insert_lead(
             name=name_clean, phone=phone_clean, email=email_clean, address=address,
             project_type=project_type, goal=goal, budget=budget,
             timeline=timeline, message=full_description, source=src,
@@ -4028,28 +4221,25 @@ async def submit_lead(
         )
     except Exception as e:
         print(f"⚠️ [lead-notify] SQLite mirror failed for lead {lead_id}: {e}", flush=True)
-        sqlite_id = lead_id  # fallback to Postgres ID for alert
 
-    # --- 2b. Instant email alert (isolated so transport failures are visible) -
+    # --- 2b. Owner quote alert: background, never blocks the response ---
+    quote_range = ""
     try:
-        lead_alert.send_lead_alert(
-            lead_id=sqlite_id, name=name_clean, phone=phone_clean, email=email_clean,
-            address=address, project_type=project_type, goal=goal,
-            budget=budget, timeline=timeline, message=full_description,
-            source=src,
-        )
-    except Exception as e:
-        print(f"⚠️ [lead-alert] email alert failed for lead {lead_id}: {e}", flush=True)
+        _qtext, _qest = auto_reply._auto_quote("construction", project_type, None)
+        if _qest:
+            quote_range = (
+                f"${_qest['low_cents'] / 100:,.0f}–"
+                f"${_qest['high_cents'] / 100:,.0f}"
+            )
+    except Exception:
+        pass
+    _notify_owner_quote_bg(
+        lead_id=lead_id, name=name_clean, phone=phone_clean, email=email_clean,
+        service=project_type, address=address, source=src,
+        quote_range=quote_range, message=full_description,
+    )
 
-    # --- 3. Owner notification + auto-reply + follow-up + cascade --------
-    try:
-        auto_reply.notify_owner_email(
-            "construction", lead_id=lead_id, name=name_clean, phone=phone_clean, email=email_clean,
-            service=(project_type or ""), address=address,
-            budget=budget, timeline=timeline, message=description, source=src, goal=goal,
-        )
-    except Exception as e:
-        print(f"⚠️ [lead-notify] owner notify failed for lead {lead_id}: {e}", flush=True)
+    # --- 3. Customer auto-reply + follow-up + cascade ------------------
     try:
         auto_reply.auto_reply_to_lead(
             db, "construction", name=name_clean, phone=phone_clean, email=email_clean,
@@ -5231,6 +5421,15 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
         )
         payments = cur.fetchall()
 
+    portal_bid_id = job_documents._synthetic_bid_id(db, lead_id)
+    documents = []
+    if portal_bid_id:
+        try:
+            documents = [d for d in bid_opportunities.list_documents(
+                db, portal_bid_id, _BID_COMPANY) if not d.get("superseded_at")]
+        except Exception as exc:
+            logger.warning("[leads] documents unavailable for lead %s: %s", lead_id, exc)
+
     return templates.TemplateResponse(
         request=request,
         name="lead_workspace.html",
@@ -5240,12 +5439,80 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
             "project": project,
             "activity": activity,
             "payments": payments,
+            "documents": documents,
+            "portal_bid_id": portal_bid_id,
             "statuses": LEAD_STATUSES,
             "status_labels": STATUS_LABELS,
             "progress_statuses": [stage for stage in LEAD_STATUSES if stage != "lost"],
             "default_deposit": lead_deposit_cents(db, lead) / 100,
         },
     )
+
+
+@app.post("/api/leads/{lead_id}/prepare-documents")
+async def lead_prepare_documents(lead_id: int, request: Request, db=Depends(get_db)):
+    """Generate and attach SOW / quote / contract to a lead and its portal.
+
+    Preparation only: this route sends no email, SMS or AI call. The documents
+    land on the synthetic bid that already anchors the client portal, so the
+    owner and the client see the same three files.
+    """
+    is_authed, _ = require_auth(request)
+    if not is_authed:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    visibility = source_visibility_clause("l")
+    with db.cursor() as cur:
+        cur.execute(
+            "SELECT l.* FROM leads l WHERE l.id = %s AND l.company = 'construction'"
+            + visibility + ";",
+            (lead_id,) + tuple(source_visibility_params()),
+        )
+        lead = cur.fetchone()
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    try:
+        result = lead_documents.attach_documents(db, lead)
+    except Exception as exc:
+        logger.warning("[leads] document preparation failed for lead %s: %s", lead_id, exc)
+        return RedirectResponse(
+            url=f"/leads/{lead_id}?documents_error=" + urllib.parse.quote(str(exc)[:200]),
+            status_code=status.HTTP_303_SEE_OTHER)
+    if not result.get("ok"):
+        return RedirectResponse(
+            url=f"/leads/{lead_id}?documents_error="
+                + urllib.parse.quote(result.get("error", "Preparation failed")[:200]),
+            status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(
+        url=f"/leads/{lead_id}?documents=" + str(len(result.get("documents") or [])),
+        status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.get("/leads/{lead_id}/documents/{doc_id}")
+async def lead_document_pdf(lead_id: int, doc_id: int, request: Request, db=Depends(get_db)):
+    """Owner-only download of a document attached to this lead's portal bid."""
+    is_authed, _ = require_auth(request)
+    if not is_authed:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    bid_id = job_documents._synthetic_bid_id(db, lead_id)
+    if not bid_id:
+        raise HTTPException(status_code=404, detail="Document not found")
+    with db.cursor() as cur:
+        cur.execute(
+            "SELECT filename, key FROM bid_documents "
+            "WHERE id = %s AND bid_id = %s AND company = %s AND superseded_at IS NULL;",
+            (doc_id, bid_id, _BID_COMPANY),
+        )
+        doc = cur.fetchone()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        body, _content_type = photo_store.read(doc.get("key") or "")
+    except Exception:
+        raise HTTPException(status_code=404, detail="Document file missing")
+    name = doc.get("filename") or "document.pdf"
+    return Response(content=body, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{name}"',
+                             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"})
 
 
 @app.get("/photo-quote", response_class=HTMLResponse)
@@ -5420,6 +5687,7 @@ async def books_page(request: Request, as_of: str = "", db=Depends(get_db)):
     tb = ledger.trial_balance(db, as_of=as_of or None, company=_BID_COMPANY)
     bs = ledger.balance_sheet(db, as_of=as_of or None, company=_BID_COMPANY)
     ist = ledger.income_statement(db, company=_BID_COMPANY)
+    tax_years = _books_tax_years(db)
     return templates.TemplateResponse(
         request=request, name="books.html",
         context={"tb": tb, "bs": bs, "is": ist,
@@ -5429,7 +5697,239 @@ async def books_page(request: Request, as_of: str = "", db=Depends(get_db)):
                  "entries": ledger.entries(db, 25, company=_BID_COMPANY),
                  "pending": ledger_sync.pending(db, company=_BID_COMPANY),
                  "legacy_unposted": [],
+                 "tax_years": tax_years,
+                 "tax_year": date.today().year,
+                 "error": request.query_params.get("error", ""),
+                 "notice": (request.query_params.get("saved", "")
+                            or request.query_params.get("updated", "")
+                            or request.query_params.get("reversed", "")
+                            or request.query_params.get("deleted", "")),
+                 "notice_action": ("saved" if request.query_params.get("saved")
+                                   else "updated" if request.query_params.get("updated")
+                                   else "reversed" if request.query_params.get("reversed")
+                                   else "deleted" if request.query_params.get("deleted")
+                                   else ""),
                  "as_of": as_of, "today": date.today()})
+
+
+def _books_tax_years(db) -> list[int]:
+    """Years that actually have posted activity, plus the current year."""
+    with db.cursor() as cur:
+        cur.execute("""
+            SELECT DISTINCT EXTRACT(YEAR FROM e.entry_date)::int AS y
+            FROM ledger_entries e
+            WHERE e.company = %s
+              AND EXISTS (SELECT 1 FROM ledger_lines l WHERE l.entry_id = e.id)
+            ORDER BY y DESC
+        """, (_BID_COMPANY,))
+        years = [int(r["y"]) for r in cur.fetchall() if r["y"] is not None]
+    current = date.today().year
+    if current not in years:
+        years.insert(0, current)
+    return years
+
+
+def _book_money_input(cents) -> str:
+    return f"{(int(cents or 0) / 100):.2f}" if cents else ""
+
+
+def _book_lines_for_editor(lines) -> list[dict]:
+    """Normalise DB rows or submitted form lines for the entry form."""
+    out = []
+    for line in lines or []:
+        if "account_code" in line:
+            out.append({
+                "account": line.get("account_code") or "",
+                "description": line.get("description") or "",
+                "debit": _book_money_input(line.get("debit_cents")),
+                "credit": _book_money_input(line.get("credit_cents")),
+                "bid_id": line.get("bid_id") or "",
+            })
+        else:
+            out.append({
+                "account": line.get("account") or "",
+                "description": line.get("description") or "",
+                "debit": str(line.get("debit") or ""),
+                "credit": str(line.get("credit") or ""),
+                "bid_id": line.get("bid_id") or "",
+            })
+    return out
+
+
+def _book_form_rows(form) -> list[dict]:
+    """Read the repeated line rows without judging them (for redisplay)."""
+    accounts = form.getlist("account")
+    descriptions = form.getlist("description")
+    debits = form.getlist("debit")
+    credits = form.getlist("credit")
+    bid_ids = form.getlist("bid_id")
+    rows = []
+    for i, account in enumerate(accounts):
+        description = str(descriptions[i] if i < len(descriptions) else "").strip()
+        debit = str(debits[i] if i < len(debits) else "").strip()
+        credit = str(credits[i] if i < len(credits) else "").strip()
+        bid_id = str(bid_ids[i] if i < len(bid_ids) else "").strip()
+        if not (str(account).strip() or description or debit or credit):
+            continue
+        rows.append({"account": str(account).strip(), "description": description,
+                     "debit": debit, "credit": credit, "bid_id": bid_id or None})
+    return rows
+
+
+def _book_lines_from_form(form) -> list[dict]:
+    """Validate the repeated line rows. Empty rows are ignored, not saved."""
+    lines = _book_form_rows(form)
+    for i, line in enumerate(lines):
+        if not line["account"]:
+            raise ledger.LedgerError(f"Line {i + 1}: choose an account.")
+        if not line["debit"] and not line["credit"]:
+            raise ledger.LedgerError(f"Line {i + 1}: enter a debit or a credit.")
+    if not lines:
+        raise ledger.LedgerError("Add at least one line.")
+    return lines
+
+
+def _book_entry_date(raw) -> date:
+    text = str(raw or "").strip()
+    if not text:
+        raise ledger.LedgerError("Entry date is required.")
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise ledger.LedgerError("Entry date is not a valid date.") from None
+
+
+def _book_entry_response(request: Request, *, entry=None, lines=None, entry_date=None,
+                         memo: str = "", error: str = "", status_code: int = 200):
+    if not lines:
+        lines = (_book_lines_for_editor(entry.get("lines")) if entry and entry.get("lines") else
+                 [{"account": "1010", "description": "", "debit": "", "credit": "", "bid_id": ""},
+                  {"account": "4010", "description": "", "debit": "", "credit": "", "bid_id": ""}])
+    if entry_date is None:
+        entry_date = (entry["entry_date"].isoformat() if entry and entry.get("entry_date")
+                      else date.today().isoformat())
+    if not memo and entry:
+        memo = entry.get("memo") or ""
+    action = f"/books/entry/{entry['id']}/edit" if entry else "/books/entry/new"
+    return templates.TemplateResponse(
+        request=request, name="book_entry_form.html",
+        context={"entry": entry, "lines": lines, "entry_date": entry_date,
+                 "memo": memo, "action": action, "accounts": ledger.CHART,
+                 "error": error, "today": date.today()},
+        status_code=status_code)
+
+
+@app.get("/books/entry/new", response_class=HTMLResponse)
+async def books_entry_new(request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    return _book_entry_response(request)
+
+
+@app.post("/books/entry/new")
+async def books_entry_new_post(request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    form = await request.form()
+    try:
+        lines = _book_lines_from_form(form)
+        result = ledger.post(
+            db, lines, entry_date=_book_entry_date(form.get("entry_date")),
+            memo=str(form.get("memo") or ""), source_type="manual_entry",
+            company=_BID_COMPANY)
+    except (ledger.LedgerError, ValueError) as exc:
+        return _book_entry_response(
+            request, lines=_book_lines_for_editor(_book_form_rows(form)),
+            entry_date=form.get("entry_date"), memo=str(form.get("memo") or ""),
+            error=str(exc), status_code=400)
+    return RedirectResponse(url=f"/books?saved={result['entry_id']}",
+                            status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.get("/books/entry/{entry_id}/edit", response_class=HTMLResponse)
+async def books_entry_edit(entry_id: int, request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    entry = ledger.get_entry(db, entry_id, company=_BID_COMPANY)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    return _book_entry_response(request, entry=entry)
+
+
+@app.post("/books/entry/{entry_id}/edit")
+async def books_entry_edit_post(entry_id: int, request: Request, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    entry = ledger.get_entry(db, entry_id, company=_BID_COMPANY)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    form = await request.form()
+    try:
+        lines = _book_lines_from_form(form)
+        ledger.update_entry(
+            db, entry_id, lines,
+            entry_date=_book_entry_date(form.get("entry_date")),
+            memo=str(form.get("memo") or ""), company=_BID_COMPANY)
+    except (ledger.LedgerError, ValueError) as exc:
+        return _book_entry_response(
+            request, entry=entry, lines=_book_lines_for_editor(_book_form_rows(form)),
+            entry_date=form.get("entry_date"), memo=str(form.get("memo") or ""),
+            error=str(exc), status_code=400)
+    return RedirectResponse(url=f"/books?updated={entry_id}",
+                            status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _book_tax_year(raw) -> int:
+    try:
+        year = int(raw or 0)
+    except (TypeError, ValueError):
+        year = 0
+    return year if 2000 <= year <= 2100 else date.today().year
+
+
+def _book_tax_package(db, raw_year):
+    year = _book_tax_year(raw_year)
+    rows = tax_export.summary_rows(db, year, company=_BID_COMPANY)
+    detail = tax_export.detail_rows(db, year, company=_BID_COMPANY)
+    return year, rows, detail
+
+
+@app.get("/books/tax-export.zip")
+async def books_tax_export_zip(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, rows, detail = _book_tax_package(db, year)
+    payload = tax_export.package_zip(rows, detail, tax_year)
+    return Response(content=payload, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="buildstack-{tax_year}-tax-package.zip"'})
+
+
+@app.get("/books/tax-export.csv")
+async def books_tax_export_csv(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, rows, _detail = _book_tax_package(db, year)
+    return Response(content=tax_export.summary_csv(rows, tax_year), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="buildstack-{tax_year}-schedule-c.csv"'})
+
+
+@app.get("/books/tax-export-detail.csv")
+async def books_tax_export_detail_csv(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, _rows, detail = _book_tax_package(db, year)
+    return Response(content=tax_export.detail_csv(detail, tax_year), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="buildstack-{tax_year}-ledger-detail.csv"'})
+
+
+@app.get("/books/tax-export.pdf")
+async def books_tax_export_pdf(request: Request, year: int = 0, db=Depends(get_db)):
+    require_admin(request)
+    ledger_sync.ensure_schema(db)
+    tax_year, rows, detail = _book_tax_package(db, year)
+    payload = tax_export.package_pdf(rows, detail, tax_year)
+    return Response(content=payload, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="buildstack-{tax_year}-tax-package.pdf"'})
 
 
 @app.post("/books/retry")
@@ -5461,6 +5961,46 @@ async def books_rebuild(request: Request, db=Depends(get_db)):
     return RedirectResponse(
         url=f"{back}{sep}rebuilt={result.posted}&queued={result.queued}",
         status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/books/entry/{entry_id}/reverse")
+async def books_reverse_entry(entry_id: int, request: Request, db=Depends(get_db)):
+    """Reverse a wrong/test entry. Append-only correction (never edits the original)."""
+    require_admin(request)
+    try:
+        ledger.reverse_entry(db, entry_id, memo="Reversal — corrected on Books page", company=_BID_COMPANY)
+        db.commit()
+    except Exception as exc:
+        logger.warning("reverse entry failed for %s: %s", entry_id, exc)
+        return RedirectResponse(url="/books?error=" + urllib.parse.quote(str(exc)[:160]),
+                                status_code=status.HTTP_303_SEE_OTHER)
+    back = request.headers.get("referer") or "/books"
+    sep = "&" if "?" in back else "?"
+    return RedirectResponse(url=f"{back}{sep}reversed={entry_id}",
+                            status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/books/entry/{entry_id}/delete")
+async def books_delete_entry(entry_id: int, request: Request, db=Depends(get_db)):
+    """Delete a junk/test entry and its lines. Admin-only cleanup tool."""
+    require_admin(request)
+    try:
+        with db.cursor() as cur:
+            cur.execute("DELETE FROM ledger_lines WHERE entry_id = %s AND EXISTS (SELECT 1 FROM ledger_entries e WHERE e.id = %s AND e.company = %s)", (entry_id, entry_id, _BID_COMPANY))
+            cur.execute("DELETE FROM ledger_entries WHERE id = %s AND company = %s RETURNING id", (entry_id, _BID_COMPANY))
+            row = cur.fetchone()
+        if not row:
+            return RedirectResponse(url="/books?error=" + urllib.parse.quote("Entry not found"),
+                                    status_code=status.HTTP_303_SEE_OTHER)
+        db.commit()
+    except Exception as exc:
+        logger.warning("delete entry failed for %s: %s", entry_id, exc)
+        return RedirectResponse(url="/books?error=" + urllib.parse.quote(str(exc)[:160]),
+                                status_code=status.HTTP_303_SEE_OTHER)
+    back = request.headers.get("referer") or "/books"
+    sep = "&" if "?" in back else "?"
+    return RedirectResponse(url=f"{back}{sep}deleted={entry_id}",
+                            status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.get("/books/jobs/{bid_id}", response_class=HTMLResponse)
@@ -7585,8 +8125,10 @@ async def api_bid_owner_save(bid_id: int, request: Request,
                              db=Depends(get_db)):
     """Save the looked-up owner of record onto the bid so it shows on the card.
 
-    Writes to the bid's ``owner`` field, which the details card renders as
-    "GC / owner". Idempotent: re-saving just overwrites with the latest lookup.
+    Writes the assessor's owner to ``owner_of_record``. The ``owner`` column is
+    the GC / inviting contractor and is only filled when it is still empty: a
+    parcel record names the property owner, which is a different party and must
+    never replace the GC who sent the invitation.
     """
     require_admin(request)
     name = (contact_name or "").strip()
@@ -7595,9 +8137,12 @@ async def api_bid_owner_save(bid_id: int, request: Request,
     with db.cursor() as cur:
         cur.execute("""
             UPDATE bid_opportunities
-               SET owner = %s, updated_at = now()
+               SET owner_of_record = %s,
+                   owner = CASE WHEN owner IS NULL OR BTRIM(owner) = ''
+                                THEN %s ELSE owner END,
+                   updated_at = now()
              WHERE id = %s AND company = %s
-        """, (name, bid_id, _BID_COMPANY))
+        """, (name, name, bid_id, _BID_COMPANY))
         ok = cur.rowcount > 0
     db.commit()
     if not ok:
@@ -9135,25 +9680,39 @@ async def bot_health_route(request: Request, db=Depends(get_db)):
     """
     require_admin(request)
     try:
-        return auto_reply.bot_health(db)
+        data = auto_reply.bot_health(db)
+        # The leads page polls this while a fire-all sweep runs, so the owner
+        # can see how many of the queue have gone out without reading logs.
+        data["fire_all"] = auto_reply.fire_all_status()
+        return data
     except Exception as exc:
         print(f"[auto-reply] bot/health failed: {exc}", flush=True)
         return JSONResponse(status_code=500, content={"error": str(exc)[:300]})
 
 
+def _fire_all_db():
+    """Own connection for the background sweep.
+
+    The request's pooled connection is returned the moment the response goes
+    out, and a full queue takes ~20s per draft, so the sweep cannot borrow it.
+    """
+    return psycopg.connect(db_url, row_factory=dict_row)
+
+
 @app.post("/api/leads/fire-all-drafts")
-async def fire_all_drafts_route(request: Request, db=Depends(get_db)):
+async def fire_all_drafts_route(request: Request):
     require_admin(request)
     # Scoped to this company. Without the scope this button would send every
     # staged draft on this site.
     #
-    # In a worker thread, not on the event loop. This loop sends one draft at a
-    # time and each send can pay a full transport timeout; run inline it froze
-    # every other page for minutes (2026-11-15: the site "wouldn't load" while
-    # one click sat on blocked SMTP connects).
-    result = await asyncio.to_thread(auto_reply.fire_all_drafts, db, "construction")
+    # One click releases the queue at 20s per email in a background thread and
+    # returns immediately. Sending the whole queue inline would time out the
+    # request (2026-11-15: the site "wouldn't load" while one click sat on
+    # blocked SMTP connects) and leave the browser showing an error while the
+    # sends carried on.
+    started, fire_status = auto_reply.start_fire_all("construction", _fire_all_db)
     if request.headers.get("hx-request"):
-        return JSONResponse(content=result)
+        return JSONResponse(content={"started": started, **fire_status})
     return RedirectResponse(url=request.headers.get("referer") or "/leads", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -10515,6 +11074,72 @@ async def outbound_status_route(request: Request, lead_id: int = 0,
     })
 
 
+@app.get("/api/outbound/status-batch")
+async def outbound_status_batch_route(request: Request, lead_ids: str = "",
+                                        db=Depends(get_db)):
+    """Batched call-status lookup for every lead visible on the board.
+
+    The old per-lead GET fired one DB round-trip per row every 5 s; with 50+
+    leads on the page that alone saturated the pool and deadlocked the fire-all
+    sweep (2026-12-05: fourth outage in 24 h).  One ``WHERE lead_id = ANY(...)``
+    replaces the whole volley.
+    """
+    require_admin(request)
+    raw_ids = [p.strip() for p in lead_ids.split(",") if p.strip().isdigit()]
+    ids = [int(x) for x in raw_ids if int(x) > 0]
+    if not ids:
+        return JSONResponse(content={"ok": True, "statuses": {}})
+    # Cap at a reasonable board size; a page never shows more than this.
+    ids = ids[:200]
+
+    status_map = {
+        "": "not_called",
+        "dialed": "dialed",
+        "in_progress": "in_progress",
+        "answered": "answered",
+        "answering": "answered",
+        "opted_out": "opted_out",
+    }
+
+    rows = {}
+    try:
+        with db.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT ON (lead_id) lead_id, call_sid, status, "
+                "created_at FROM bot_calls WHERE lead_id = ANY(%s) "
+                "ORDER BY lead_id, created_at DESC;",
+                (ids,),
+            )
+            for r in cur.fetchall():
+                lid = r.get("lead_id") if hasattr(r, "get") else r[0]
+                raw = str((r.get("status") if hasattr(r, "get") else r[2]) or "").strip().lower()
+                last_at = (r.get("created_at") if hasattr(r, "get") else r[3])
+                if last_at is not None and hasattr(last_at, "isoformat"):
+                    last_at = last_at.isoformat()
+                elif last_at is not None:
+                    last_at = str(last_at)
+                rows[str(lid)] = {
+                    "status": status_map.get(raw, "dialed"),
+                    "last_at": last_at,
+                }
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        # bot_calls may not exist yet; return empty rather than 500.
+        rows = {}
+
+    # Fill in "not_called" for leads the query did not return so the UI does
+    # not have to guess between "never called" and "missing from batch".
+    for lid in ids:
+        k = str(lid)
+        if k not in rows:
+            rows[k] = {"status": "not_called", "last_at": None}
+
+    return JSONResponse(content={"ok": True, "statuses": rows})
+
+
 @app.get("/api/outbound/campaign")
 async def outbound_campaign_route(request: Request, db=Depends(get_db)):
     """Campaign readiness, from the helpers that actually enforce it."""
@@ -11536,7 +12161,7 @@ def _swaig_tool_response_text(name: str, result) -> str:
         return str(result.get("error") or "I can't pull material pricing on that right now.")
     if name == "get_material_price":
         if result.get("ok"):
-            return f"{result.get('sku')} is about ${result.get('price_dollars'):,.2f}."
+            return f"{result.get('sku')} is about ${result.get('price_dollars'):,.0f}."
         return str(result.get("error") or "I couldn't find that material.")
     if name == "search_materials":
         items = result.get("items") or []
@@ -11552,10 +12177,10 @@ def _swaig_tool_response_text(name: str, result) -> str:
             if it.get("unit") == "sqft":
                 if it.get("price_high_dollars"):
                     return f"{brand} {it.get('name', '')} {color} at roughly ${it.get('price_dollars'):.0f} to ${it.get('price_high_dollars'):.0f} per square foot{how}"
-                return f"{brand} {it.get('name', '')} {color} at about ${it.get('price_dollars'):.2f} per square foot{how}"
+                return f"{brand} {it.get('name', '')} {color} at about ${it.get('price_dollars'):.0f} per square foot{how}"
             if it.get("price_high_dollars"):
                 return f"{brand} {it.get('name', '')} {color} roughly ${it.get('price_dollars'):,.0f} to ${it.get('price_high_dollars'):,.0f} each{how}"
-            return f"{brand} {it.get('name', '')} {color} about ${it.get('price_dollars'):,.2f} each{how}"
+            return f"{brand} {it.get('name', '')} {color} about ${it.get('price_dollars'):,.0f} each{how}"
 
         def _category_of(it):
             return str(it.get("category") or "").strip().lower()
@@ -12192,9 +12817,9 @@ async def instant_quote_submit(
     except Exception as e:
         print(f"⚠️ instant quote lead description update failed (non-fatal): {e}", flush=True)
 
-    # --- SQLite mirror (isolated from notification failures) -----------
+    # --- SQLite mirror (best-effort) -----------------------------------
     try:
-        sqlite_id = leads_db.insert_lead(
+        leads_db.insert_lead(
             name=name, phone=phone, email=email, address=address,
             project_type=project_type, goal=rental_intent or "",
             budget="", timeline="",
@@ -12204,26 +12829,18 @@ async def instant_quote_submit(
         )
     except Exception as e:
         print(f"⚠️ [lead-notify] instant-quote SQLite mirror failed for lead {lead_id}: {e}", flush=True)
-        sqlite_id = lead_id  # fallback to Postgres ID for alert
 
-    try:
-        lead_alert.send_lead_alert(
-            lead_id=sqlite_id, name=name, phone=phone, email=email,
-            address=address, project_type=project_type,
-            message=f"Instant ballpark {est['label']} on a {est['sqft']:,} sq ft property.",
-            source="instant_quote",
-        )
-    except Exception as e:
-        print(f"⚠️ [lead-alert] instant-quote email alert failed for lead {lead_id}: {e}", flush=True)
-
-    # --- owner notification (isolated from tidy enrichment) -------------
-    try:
-        auto_reply.notify_owner_email(
-            "construction", lead_id=lead_id, name=name, phone=phone, email=email,
-            service=project_type, address=address, source="instant_quote",
-        )
-    except Exception as e:
-        print(f"⚠️ [lead-notify] instant-quote owner notify failed for lead {lead_id}: {e}", flush=True)
+    # --- Owner quote alert: background, never blocks the quote page -----
+    quote_range = (
+        f"${est['low_cents'] / 100:,.0f}–${est['high_cents'] / 100:,.0f}"
+        if est else ""
+    )
+    _notify_owner_quote_bg(
+        lead_id=lead_id, name=name, phone=phone, email=email,
+        service=project_type, address=address, source="instant_quote",
+        quote_range=quote_range,
+        message=f"Instant ballpark {est['label']} on a {est['sqft']:,} sq ft property.",
+    )
 
     def _iq_tidy_done(task):
         try:
@@ -12375,16 +12992,17 @@ async def embed_quote_submit(
     except Exception as e:
         print(f"⚠️ [lead-notify] embed quote zoho_sync.after_intake failed for lead {lead_id}: {e}", flush=True)
 
-    # Same notifications as the full form. Guarded individually so one failure
-    # does not cost the lead.
-    try:
-        auto_reply.notify_owner_email(
-            "construction", lead_id=lead_id, name=name, phone=phone, email=email,
-            service=project_type, address=address, budget="", timeline="",
-            message="Embed widget request", source="embed_quote",
-        )
-    except Exception as e:
-        print(f"⚠️ embed quote owner notify failed: {e}", flush=True)
+    # Same owner alert as the full form, but in a background thread so the
+    # embed response is never held up by a transport timeout.
+    quote_range = (
+        f"${est['low_cents'] / 100:,.0f}–${est['high_cents'] / 100:,.0f}"
+        if est else ""
+    )
+    _notify_owner_quote_bg(
+        lead_id=lead_id, name=name, phone=phone, email=email,
+        service=project_type, address=address, source="embed_quote",
+        quote_range=quote_range, message="Embed widget request",
+    )
     try:
         auto_reply.auto_reply_to_lead(
             db, "construction", name=name, phone=phone, email=email,
@@ -12490,58 +13108,35 @@ async def get_started_submit(
         print(f"⚠️ get-started lead save failed: {e}", flush=True)
         return _form_error_redirect("/get-started", "Something went wrong — please try again or call us directly", **typed)
 
-    # --- SQLite mirror + instant email alert ---------------------------------
+    # --- SQLite mirror (best-effort) -----------------------------------
     try:
-        sqlite_id = leads_db.insert_lead(
+        leads_db.insert_lead(
             name=name, phone=phone, email=email, address=address,
             project_type=project_type, goal=goal, budget=budget,
             timeline=timeline, message=full_message, source="get-started",
             ip=_client_ip(request), user_agent=(request.headers.get("user-agent") or ""),
         )
-        lead_alert.send_lead_alert(
-            lead_id=sqlite_id, name=name, phone=phone, email=email,
-            address=address, project_type=project_type, goal=goal,
-            budget=budget, timeline=timeline, message=full_message,
-            source="get-started",
-        )
     except Exception as e:
-        print(f"⚠️ get-started SQLite/alert failed (non-fatal): {e}", flush=True)
+        print(f"⚠️ get-started SQLite mirror failed (non-fatal): {e}", flush=True)
 
     await asyncio.to_thread(zoho_sync.after_intake, db, lead_id)
 
-    summary = (
-        f"🛠 New acquisition lead (#{lead_id}) — {name}, {phone}"
-        + (f", {email.strip()}" if (email or "").strip() else "")
-        + (f"\nProject: {project_type}" if project_type else "")
-        + (f"\nGoal: {goal}" if goal else "")
-        + (f"\nAddress: {address}" if address else "")
-        + (f"\nBudget: {budget}" if budget else "")
-        + (f"\nTimeline: {timeline}" if timeline else "")
-        + (f"\n{full_message[:200]}" if (full_message or "").strip() else "")
-        + (f"\nRef: {ref_code}" if ref_code else "")
-    )
-    if os.getenv("OWNER_SMS_ENABLED", "0").lower() in ("1", "true", "yes"):
-        try:
-            signalwire.send_sms(os.getenv("SIGNALWIRE_PHONE", "+17578469275"), summary[:1500])
-            with db.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO comms_logs (direction, channel, sender, recipient, message_body) "
-                    "VALUES (%s, %s, %s, %s, %s);",
-                    ("outbound", "sms", "system", company()["phone_e164"], summary),
-                )
-                db.commit()
-        except Exception as e:
-            print(f"⚠️ get-started owner SMS failed: {e}", flush=True)
-
+    # --- Owner quote alert: background, never blocks the redirect -------
+    quote_range = ""
     try:
-        auto_reply.notify_owner_email(
-            "construction", lead_id=lead_id, name=name, phone=phone, email=(email or "").strip(),
-            service=(project_type or ""), address=(address or ""),
-            budget=(budget or ""), timeline=(timeline or ""),
-            message=(message or ""), source="acquisition",
-        )
-    except Exception as e:
-        print(f"⚠️ get-started owner email failed: {e}", flush=True)
+        _qtext, _qest = auto_reply._auto_quote("construction", project_type, None)
+        if _qest:
+            quote_range = (
+                f"${_qest['low_cents'] / 100:,.0f}–"
+                f"${_qest['high_cents'] / 100:,.0f}"
+            )
+    except Exception:
+        pass
+    _notify_owner_quote_bg(
+        lead_id=lead_id, name=name, phone=phone, email=email,
+        service=project_type, address=address, source="acquisition",
+        quote_range=quote_range, message=full_message,
+    )
 
     try:
         auto_reply.auto_reply_to_lead(
@@ -13460,9 +14055,14 @@ def run_permit_import():
         except (TypeError, ValueError):
             backfill = 21
         try:
-            incremental = int(os.getenv("PERMIT_INCREMENTAL_DAYS", "2") or 2)
+            # A 2-day window silently skipped every permit issued while a feed
+            # was down or a city office was closed (Thanksgiving 2026 left two
+            # days with no rows, and the next scan could never look back far
+            # enough to catch them). Dedupe makes the overlap free; the paid
+            # city's per-geo cap keeps Shovels spend unchanged.
+            incremental = int(os.getenv("PERMIT_INCREMENTAL_DAYS", "7") or 7)
         except (TypeError, ValueError):
-            incremental = 2
+            incremental = 7
         days = backfill if not _permit_backfilled else incremental
         permits = []
         for city in cities:
@@ -13988,6 +14588,102 @@ async def bid_set_amount(bid_id: int, request: Request, amount: str = Form(...),
         raise HTTPException(status_code=404, detail="Bid not found")
     back = request.headers.get("referer") or "/bids"
     return RedirectResponse(url=back, status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/api/bids/{bid_id}/outcome-signal")
+async def bid_outcome_signal(bid_id: int, request: Request,
+                             signal: str = Form(...),
+                             reason: str = Form(""),
+                             db=Depends(get_db)):
+    """Apply or dismiss a detected won/lost outcome.
+
+    The detector never changes a status by itself. This is the one-click
+    confirmation behind the banner on the card, and the quick Won/Lost buttons.
+    """
+    require_admin(request)
+    back = request.headers.get("referer") or "/bids"
+    if signal == "dismiss":
+        bid_outcome_detect.dismiss(db, bid_id, _BID_COMPANY)
+        return RedirectResponse(url=back, status_code=status.HTTP_303_SEE_OTHER)
+    if signal not in ("won", "lost"):
+        raise HTTPException(status_code=400, detail="signal must be won, lost or dismiss")
+    try:
+        if not bid_opportunities.set_status(db, bid_id, signal, _BID_COMPANY):
+            raise HTTPException(status_code=404, detail="Bid not found")
+        bid_costing.set_outcome(db, bid_id, signal, _BID_COMPANY,
+                                lost_reason=reason if signal == "lost" else "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    bid_outcome_detect.dismiss(db, bid_id, _BID_COMPANY)
+    return RedirectResponse(url=back, status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/api/bids/{bid_id}/request-status")
+async def bid_request_status(bid_id: int, request: Request,
+                             to_email: str = Form(""),
+                             subject: str = Form(""),
+                             body: str = Form(""),
+                             db=Depends(get_db)):
+    """Send the owner's status check-in to the GC on a quiet submitted bid.
+
+    Nothing is generated behind the owner's back: the card shows the draft, the
+    owner can edit it, and the send is explicit. Suppression is checked first
+    and fails closed, exactly like the other outbound paths.
+    """
+    require_admin(request)
+    bid = bid_opportunities.get_bid(db, bid_id, _BID_COMPANY)
+    if not bid:
+        raise HTTPException(status_code=404, detail="Bid not found")
+
+    def back(msg_key: str, message: str):
+        return RedirectResponse(
+            url=f"/bids?{msg_key}=" + urllib.parse.quote(message[:300]),
+            status_code=status.HTTP_303_SEE_OTHER)
+
+    recipient = (to_email or bid.get("contact_email") or "").strip()
+    if not recipient or "@" not in recipient or " " in recipient:
+        return back("error", "Add a GC email before requesting a status update.")
+    if auto_reply.is_no_reply(recipient):
+        return back("error", "That is a no-reply address; it cannot receive a check-in.")
+    allowed, why = auto_reply._suppression_gate(db, "email", recipient)
+    if not allowed:
+        return back("error", f"Suppressed: {why}")
+
+    draft = bid_followup.draft(dict(bid), company())
+    subject = (subject or draft["subject"]).strip()[:200]
+    message = (body or draft["body"]).strip()[:8000]
+    if not message:
+        return back("error", "The check-in is empty.")
+
+    try:
+        cfg = documents_service.smtp_config_from_env()
+        delivered = await documents_service.send_email(cfg, recipient, subject, message)
+        if delivered is not True:
+            raise RuntimeError("the mail transport did not accept the message")
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return back("error", f"Could not send the status request: {str(exc)[:160]}")
+
+    try:
+        with db.cursor() as cur:
+            cur.execute(
+                "INSERT INTO comms_logs (direction, channel, sender, recipient, message_body, lead_id) "
+                "VALUES ('outbound', 'email', %s, %s, %s, NULL);",
+                (cfg.get("SMTP_FROM") or "", recipient, f"{subject}\n\n{message}"[:8000]))
+        db.commit()
+    except Exception:
+        db.rollback()
+    try:
+        import bid_autopilot
+        bid_autopilot.ensure_schema(db)
+        with db.cursor() as cur:
+            cur.execute("INSERT INTO bid_autopilot_log (bid_id, kind, ok, note) "
+                        "VALUES (%s, 'status_request', TRUE, %s)",
+                        (bid_id, f"sent to {recipient}"))
+        db.commit()
+    except Exception:
+        db.rollback()
+    return back("status_requested", "Status update sent.")
 
 
 @app.post("/api/bids/{bid_id}/details")
@@ -15047,6 +15743,10 @@ async def bid_pull(request: Request, source: str = Form("json_feed"), db=Depends
     bid_opportunities.finish_pull(
         db, run_id, fetched=len(rows), created=result["created"],
         updated=result["updated"], ok=True, error=detail)
+    try:
+        bid_housekeeping.run_once(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("bid housekeeping after pull skipped: %s", exc)
     return JSONResponse(content={"ok": True, "source": source, **result})
 
 
@@ -15084,6 +15784,10 @@ async def bid_ingest(request: Request, text: str = Form(""), db=Depends(get_db))
     detail = None if not result["errors"] else f"{len(result['errors'])} rejected."
     bid_opportunities.finish_pull(db, run_id, fetched=len(rows), created=result["created"],
                                   updated=result["updated"], ok=True, error=detail)
+    try:
+        bid_housekeeping.run_once(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("bid housekeeping after ingest skipped: %s", exc)
     return JSONResponse(content={"ok": True, "note": note, **result})
 
 
@@ -15105,9 +15809,35 @@ async def bids_page(request: Request, status: str = "", page: int = 1, db=Depend
     # anyone scrolls before filtering by status.
     page_size = 200
     page = max(1, int(page or 1))
-    total = bid_opportunities.count_bids(db, _BID_COMPANY, status)
+    archived = (request.query_params.get("archived") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+    # Retire work that can no longer be bid. Gated by BID_EXPIRY_AUTO so a
+    # deploy cannot rewrite the board before the owner has approved it.
+    try:
+        bid_housekeeping.run_once(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("bid housekeeping skipped: %s", exc)
+
+    total = bid_opportunities.count_bids(db, _BID_COMPANY, status,
+                                         include_archived=archived,
+                                         exclude_terminal=not status and not archived)
     rows = bid_opportunities.list_bids(db, _BID_COMPANY, status,
-                                       limit=page_size, offset=(page - 1) * page_size)
+                                       limit=page_size, offset=(page - 1) * page_size,
+                                       include_archived=archived,
+                                       exclude_terminal=not status and not archived)
+    archived_count = (bid_opportunities.count_bids(db, _BID_COMPANY, "", include_archived=True)
+                      - bid_opportunities.count_bids(db, _BID_COMPANY, ""))
+    # Only submitted work that has gone quiet needs a chase.
+    aging = [] if archived else bid_opportunities.aging_submitted(
+        db, _BID_COMPANY, bid_housekeeping.reminder_days())
+    outcome_signals = bid_outcome_detect.latest_for_bids(
+        db, _BID_COMPANY, [b["id"] for b in aging])
+    followup_drafts = {
+        b["id"]: bid_followup.draft(dict(b), company())
+        for b in aging
+        if b.get("contact_email") and not outcome_signals.get(b["id"])
+    }
     pulls = bid_opportunities.recent_pulls(db, _BID_COMPANY, 6)
     # "New" means first seen in the most recent pull. No pulls yet means nothing
     # is new, which is right: a hand-entered bid did not arrive from a source.
@@ -15136,6 +15866,12 @@ async def bids_page(request: Request, status: str = "", page: int = 1, db=Depend
             "sources": bid_sources.source_status(),
             "pulls": pulls,
             "pulls_since": pulls_since,
+            "archived": archived,
+            "archived_count": archived_count,
+            "aging": aging,
+            "outcome_signals": outcome_signals,
+            "followup_drafts": followup_drafts,
+            "reminder_days": bid_housekeeping.reminder_days(),
             # BuildingConnected is the source that matters: configured means the
             # APS app vars exist; connected means the owner has completed the
             # Autodesk sign-in and a token is stored for them.

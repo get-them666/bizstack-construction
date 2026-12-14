@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import re
+import urllib.parse
 
 # Labels that appear inline in the middle of the imported email. All-caps
 # section headers are matched generically below; these are the Title Case ones
@@ -40,9 +41,44 @@ _LABEL_LINE = re.compile(
 # list, which is far easier to scan as bullets than as one comma run.
 _TRADE_ITEM = re.compile(r"(?<!^)\s*,\s*(?=\d{6}\s*-)")
 
+# Invisible formatting characters that email HTML leaves in the plain-text copy.
+# They render as nothing but bloat the column and break search. The range
+# covers zero-width space/joiners and the bidi marks, plus the BOM and the
+# soft hyphen.
+_INVISIBLE = re.compile(
+    "[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]")
+# C0/C1 controls that are never meaningful in email prose. \n and \t are kept.
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_PCT = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def sanitize(text: str) -> str:
+    """Decode stray percent-escapes and strip invisible characters.
+
+    Some senders hand us a body whose HTML entities were URL-encoded before it
+    was converted to text, so the zero-width padding arrives as a literal
+    ``%E2%80%8C%E2%80%8B...`` run. It is not visible, but it is stored, printed
+    in the raw view and carried into the PDF. Decoding is only attempted when
+    the text actually contains a percent escape, so ordinary prose is untouched.
+    """
+    raw = text or ""
+    if _PCT.search(raw):
+        try:
+            raw = urllib.parse.unquote(raw, errors="replace")
+        except Exception:
+            pass
+    raw = _INVISIBLE.sub("", raw)
+    raw = _CONTROL.sub("", raw)
+    # Collapse the holes the removed characters leave behind, without touching
+    # intentional line breaks.
+    raw = re.sub(r"[ \t\f\v]+", " ", raw)
+    raw = re.sub(r"[ \t]+\n", "\n", raw)
+    raw = re.sub(r"\n{3,}", "\n\n", raw)
+    return raw.strip()
+
 
 def _clean(raw: str) -> str:
-    text = html.unescape(raw or "")
+    text = html.unescape(sanitize(raw))
     text = _TAG.sub(" ", text)
     for _ in range(40):
         new = _CSS_RULE.sub(" ", text)

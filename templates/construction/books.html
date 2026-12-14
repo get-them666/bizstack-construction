@@ -13,7 +13,13 @@
                     Every figure below is a balanced journal entry. Nothing here is a typed-in total.
                 </p>
             </div>
-            <a href="/bids" class="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl">← Bids</a>
+            <div class="flex flex-wrap items-center gap-2">
+                <a href="/books/entry/new"
+                   class="px-4 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl">
+                    + Add entry
+                </a>
+                <a href="/bids" class="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl">← Bids</a>
+            </div>
         </div>
 
         {# ── Section navigation: one page, four jobs ───────────────────────── #}
@@ -23,6 +29,15 @@
             <a href="#accounts" class="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:border-indigo-300">Chart of accounts</a>
             <a href="#journal" class="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:border-indigo-300">Journal</a>
         </div>
+
+        {% if error %}
+        <div class="mb-6 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold">{{ error }}</div>
+        {% endif %}
+        {% if notice %}
+        <div class="mb-6 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold">
+            Entry #{{ notice }} {{ notice_action }}.
+        </div>
+        {% endif %}
 
 
         {% if tb.balanced and bs.balanced and not pending %}
@@ -108,6 +123,37 @@
                 <label class="text-xs font-semibold text-slate-600">Transaction date<input name="when" type="date" required class="block text-sm border border-slate-200 rounded-lg px-3 py-2"></label>
                 <button class="px-4 py-2 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg">Post expense</button>
             </form>
+        </div>
+
+        {# ── Tax package for TurboTax / the accountant ─────────────────────── #}
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 mb-6">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                    <p class="text-sm font-bold text-slate-900">Tax package for TurboTax</p>
+                    <p class="text-xs text-slate-500 mt-1 max-w-2xl">
+                        Downloads a ZIP with the year's Schedule C totals, every ledger line,
+                        a printable PDF, and instructions. The summary is laid out in the order
+                        TurboTax asks for the numbers; the PDF can be uploaded to TurboTax Full Service.
+                    </p>
+                </div>
+                <form method="get" action="/books/tax-export.zip" class="flex flex-wrap items-end gap-2">
+                    <label class="text-xs font-semibold text-slate-600">Tax year
+                        <select name="year" class="block text-sm border border-slate-200 rounded-lg px-3 py-2">
+                            {% for y in tax_years %}
+                            <option value="{{ y }}" {% if y == tax_year %}selected{% endif %}>{{ y }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    <button class="px-4 py-2 text-sm font-bold text-white bg-slate-800 hover:bg-slate-900 rounded-lg">
+                        Download tax package
+                    </button>
+                </form>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-3">
+                TurboTax does not accept a raw general ledger directly. The summary matches its
+                Schedule C interview, and the PDF is ready to upload to TurboTax Full Service or
+                hand to your preparer. It is not a filed tax return.
+            </p>
         </div>
 
         {# ── Opening balances ──────────────────────────────────────────────── #}
@@ -316,17 +362,24 @@
         {% endif %}
 
         {# ── Recent entries ───────────────────────────────────────────────── #}
-        {% if entries %}
         <div class="bg-white rounded-2xl border border-slate-200 p-5 mt-6" id="journal">
-            <p class="text-sm font-bold text-slate-900 mb-3">Recent entries</p>
-            <div class="overflow-x-auto">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <p class="text-sm font-bold text-slate-900">Recent entries</p>
+                <a href="/books/entry/new"
+                   class="px-3 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg">
+                    + Add entry
+                </a>
+            </div>
+            {% if entries %}
+            <div class="hidden md:block overflow-x-auto">
                 <table class="w-full text-xs">
                     <thead><tr class="text-left text-slate-400 uppercase tracking-wide">
                         <th class="py-1 pr-3 font-semibold">Entry</th>
                         <th class="py-1 pr-3 font-semibold">Date</th>
                         <th class="py-1 pr-3 font-semibold">Source</th>
                         <th class="py-1 pr-3 font-semibold">Memo</th>
-                        <th class="py-1 text-right font-semibold">Amount</th>
+                        <th class="py-1 pr-3 text-right font-semibold">Amount</th>
+                        <th class="py-1 text-right font-semibold">Actions</th>
                     </tr></thead>
                     <tbody>
                     {% for e in entries %}
@@ -335,18 +388,67 @@
                         <td class="py-1.5 pr-3 text-slate-600">{{ e.entry_date }}</td>
                         <td class="py-1.5 pr-3 font-mono text-slate-500">{{ e.source_type or '—' }}</td>
                         <td class="py-1.5 pr-3 text-slate-600">{{ (e.memo or '')[:70] }}</td>
-                        <td class="py-1.5 text-right font-mono text-slate-800">${{ "{:,.2f}".format(e.amount) }}</td>
+                        <td class="py-1.5 pr-3 text-right font-mono text-slate-800">${{ "{:,.2f}".format(e.amount) }}</td>
+                        <td class="py-1.5 text-right">
+                            <div class="flex items-center justify-end gap-1.5">
+                                <a href="/books/entry/{{ e.id }}/edit" class="px-2 py-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md">Edit</a>
+                                <form method="post" action="/books/entry/{{ e.id }}/reverse" onsubmit="return confirm('Reverse this entry? This posts an offsetting reversal entry (safe, auditable).');">
+                                    <button type="submit" class="px-2 py-1 text-[11px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-md">Reverse</button>
+                                </form>
+                                <form method="post" action="/books/entry/{{ e.id }}/delete" onsubmit="return confirm('Delete this entry permanently? Use this only for test/junk entries. This cannot be undone.');">
+                                    <button type="submit" class="px-2 py-1 text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-md">Delete</button>
+                                </form>
+                            </div>
+                        </td>
                     </tr>
                     {% endfor %}
                     </tbody>
                 </table>
             </div>
+
+            {# Phones: the table is too wide to reach the row buttons, so each
+               entry gets a card with the actions directly under it. #}
+            <div class="md:hidden space-y-3">
+                {% for e in entries %}
+                <div class="rounded-xl border border-slate-200 p-3">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <p class="font-mono text-xs font-bold text-slate-700">{{ e.entry_no }}</p>
+                            <p class="text-[11px] text-slate-500 mt-0.5">
+                                {{ e.entry_date }} · {{ e.source_type or 'manual' }}
+                            </p>
+                        </div>
+                        <p class="font-mono text-sm font-semibold text-slate-900 whitespace-nowrap">
+                            ${{ "{:,.2f}".format(e.amount) }}
+                        </p>
+                    </div>
+                    {% if e.memo %}
+                    <p class="text-xs text-slate-600 mt-2 break-words">{{ (e.memo or '')[:120] }}</p>
+                    {% endif %}
+                    <div class="flex items-center gap-2 mt-3">
+                        <a href="/books/entry/{{ e.id }}/edit"
+                           class="flex-1 text-center px-2 py-2 text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md">Edit</a>
+                        <form method="post" action="/books/entry/{{ e.id }}/reverse" class="flex-1"
+                              onsubmit="return confirm('Reverse this entry? This posts an offsetting reversal entry (safe, auditable).');">
+                            <button type="submit" class="w-full px-2 py-2 text-[11px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-md">Reverse</button>
+                        </form>
+                        <form method="post" action="/books/entry/{{ e.id }}/delete" class="flex-1"
+                              onsubmit="return confirm('Delete this entry permanently? Use this only for test/junk entries. This cannot be undone.');">
+                            <button type="submit" class="w-full px-2 py-2 text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-md">Delete</button>
+                        </form>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="text-sm text-slate-400 py-4">No entries yet. Add the first one above.</p>
+            {% endif %}
             <p class="text-xs text-slate-400 mt-3">
-                Entries are never edited. A correction is a reversal, which is what an auditor expects
-                to see and what makes a mistake traceable later.
+                Edit changes an entry in place. Reverse is the audit-safe correction: it leaves the
+                original mistake visible and posts an offsetting entry. Use Delete only for test/junk
+                entries that should not exist.
             </p>
         </div>
-        {% endif %}
 
     </div>
 </section>

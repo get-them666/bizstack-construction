@@ -49,3 +49,7 @@ PyJWT>=2.15.1
 cryptography>=50.0.2
 requests
 beautifulsoup4
+# The unlisted product-tour share page renders docs/product-tour/README.md.
+# Python-Markdown with tables + fenced code + toc is the smallest reliable
+# renderer; the page is built from a trusted in-repo document.
+Markdown>=3.11

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Vendor Outreach | BuildStack Construction{% endblock %}
+
+{% block content %}
+<section class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+  <div class="flex items-start justify-between gap-4">
+    <div>
+      <p class="text-sm font-bold text-indigo-600 uppercase tracking-widest">Vendor outreach</p>
+      <h1 class="text-3xl font-black tracking-tight mt-2">Property managers</h1>
+      <p class="mt-2 text-slate-600 max-w-2xl">Make-readies, turnovers and punch lists. These are B2B prospects, kept out of the customer lead pipeline.</p>
+    </div>
+    <a href="/marketing" class="text-sm font-bold text-indigo-600 hover:text-indigo-800">Marketing →</a>
+  </div>
+
+  <div class="mt-8 overflow-hidden rounded-2xl border border-slate-200">
+    <table class="min-w-full divide-y divide-slate-200 text-sm">
+      <thead class="bg-slate-50 text-left text-xs font-bold uppercase tracking-wider text-slate-500">
+        <tr>
+          <th class="px-4 py-3">Company</th>
+          <th class="px-4 py-3">Email</th>
+          <th class="px-4 py-3">Phone</th>
+          <th class="px-4 py-3">Status</th>
+          <th class="px-4 py-3">Last contacted</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 bg-white">
+        {% for t in targets %}
+        <tr>
+          <td class="px-4 py-3">
+            <a href="{{ t.website }}" target="_blank" rel="noopener" class="font-bold text-slate-900 hover:text-indigo-700">{{ t.company }}</a>
+            <div class="text-xs text-slate-500">{{ t.website }}</div>
+          </td>
+          <td class="px-4 py-3">{{ t.email or "—" }}</td>
+          <td class="px-4 py-3">{{ t.phone or "—" }}</td>
+          <td class="px-4 py-3">
+            <span class="rounded-full px-2 py-1 text-xs font-bold {{ 'bg-emerald-50 text-emerald-700' if t.status == 'new' else 'bg-amber-50 text-amber-700' }}">{{ t.status }}</span>
+          </td>
+          <td class="px-4 py-3 text-slate-500">{{ t.last_contacted_at.strftime('%b %d') if t.last_contacted_at else "—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

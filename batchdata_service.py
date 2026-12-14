@@ -163,12 +163,20 @@ def suppress_dnc(conn, phones: list[dict], *, actor: str = "batchdata") -> list[
 
     Without this the flag is decorative: the pipeline would keep texting a number
     the provider already knows is registered. Returns the numbers suppressed.
+
+    Respects the ``DNC_SCRUB_ENABLED`` env toggle. When paused, no DNC entries
+    are written and the function returns an empty list immediately. The skip
+    trace still returns phone numbers and emails — only the suppression write
+    is skipped.
     """
     added: list[str] = []
     if not phones:
         return added
     try:
         import suppression
+        if not suppression.dnc_scrub_enabled():
+            print("[batchdata] DNC scrub paused (DNC_SCRUB_ENABLED=false); skipping suppress_dnc", flush=True)
+            return added
         suppression.ensure_schema(conn)
     except Exception as exc:  # noqa: BLE001
         print(f"[batchdata] suppression unavailable: {exc}", flush=True)

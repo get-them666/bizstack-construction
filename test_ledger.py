@@ -227,6 +227,41 @@ def test_entries_are_corrected_by_reversal_not_by_editing(conn):
     assert tb["balanced"], tb["difference"]
 
 
+def test_tax_export_uses_the_same_ledger_totals(conn):
+    import tax_export
+
+    ledger.open_books(conn, OPENING_CASH)
+    _book_a_job(conn, materials=7500.00, overhead=1200.00, deposit=0)
+    rows = tax_export.summary_rows(conn, 2026)
+    total = tax_export.totals(rows)
+    assert total["income"] == 150000.00
+    assert total["expenses"] == 11244.00
+    assert total["net"] == 138756.00
+    detail = tax_export.detail_rows(conn, 2026)
+    assert detail and all(row["account_code"] for row in detail)
+
+
+def test_manual_entry_can_be_edited_and_stays_balanced(conn):
+    ledger.open_books(conn, OPENING_CASH)
+    result = ledger.post(conn, [
+        {"account": "1010", "debit": 10000},
+        {"account": "4010", "credit": 10000},
+    ], entry_date="2026-11-01", memo="typo", source_type="manual_entry")
+    eid = result["entry_id"]
+
+    ledger.update_entry(conn, eid, [
+        {"account": "1010", "debit": 12500, "description": "corrected"},
+        {"account": "4010", "credit": 12500, "description": "corrected"},
+    ], entry_date="2026-11-02", memo="corrected")
+
+    entry = ledger.get_entry(conn, eid)
+    assert entry["memo"] == "corrected"
+    assert entry["entry_date"].isoformat() == "2026-11-02"
+    assert len(entry["lines"]) == 2
+    assert entry["lines"][0]["debit_cents"] == 12500
+    assert ledger.trial_balance(conn)["balanced"]
+
+
 def test_chart_covers_construction_costs():
     codes = {c for c, _, _ in ledger.CHART}
     for required in ("1010", "1100", "2150", "4010", "5010", "5020", "5030"):

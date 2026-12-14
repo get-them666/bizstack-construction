@@ -201,6 +201,16 @@ def _ingest(db, company_key, msgs, mailbox_from):
             # can fail on a deadlock or a bad row; rolling that back must not
             # also lose the email itself.
             db.commit()
+            # An award/loss reply is recorded as a signal for the owner to
+            # confirm on the card. This never changes a bid's status by itself.
+            try:
+                import bid_outcome_detect
+                bid_outcome_detect.scan_message(
+                    db, company_key, sender, subject, text,
+                    comms_log_id=row["id"])
+            except Exception as _oe:
+                db.rollback()
+                print(f"[inbound-email] outcome scan failed: {_oe}", flush=True)
             if not lead:
                 # Still recorded in comms_logs above, but there is no lead row to
                 # hang the reply note on. Previously this `continue`d and the
@@ -506,6 +516,26 @@ def looks_like_bid_email(sender: str, subject: str, to: str = "") -> bool:
     return any(d in sender_l for d in BIDS_INBOX_SENDERS)
 
 
+def _sender_domain(sender: str) -> str:
+    """The mailbox domain, used to keep two boards' senders apart."""
+    addr = (parseaddr(sender or "")[1] or sender or "").strip().lower()
+    return addr.rsplit("@", 1)[-1] if "@" in addr else ""
+
+
+def _email_reference(name: str, domain: str) -> str:
+    """Stable dedupe key for an email that carries no solicitation number.
+
+    The board's unique index is (company, reference, trade). A BuildingConnected
+    invite names neither, so without this every invite shared the ("","") key
+    and folded unrelated projects onto whichever bid was created first. Hashing
+    the project name plus the sender domain keeps one row per project and stops
+    a BidPrime digest from ever matching a BuildingConnected invite.
+    """
+    key = re.sub(r"[^a-z0-9]+", "", (name or "").lower())
+    digest = hashlib.sha1(f"{domain}:{key}".encode("utf-8")).hexdigest()[:16]
+    return f"email:{domain}:{digest}"[:120]
+
+
 def ingest_bid_email(conn, sender: str, subject: str, text: str,
                      company_key: str = "construction",
                      source: dict | None = None) -> dict:
@@ -515,6 +545,7 @@ def ingest_bid_email(conn, sender: str, subject: str, text: str,
     message id). It is recorded against every bid the email produced so the card
     can pull the attached paperwork and drawings later, on demand.
     """
+    import bid_notes
     import bid_opportunities
     import bid_sources
 
@@ -525,6 +556,18 @@ def ingest_bid_email(conn, sender: str, subject: str, text: str,
         # guessed name is worse than nothing, and the full email is already
         # preserved verbatim in comms_logs by _ingest.
         return {"created": 0, "updated": 0, "note": note or "nothing structured"}
+
+    # Two things must be true before the row reaches the board:
+    #   1. it has a dedupe key of its own, or unrelated emails will collide on
+    #      the empty (reference, trade) pair and overwrite each other;
+    #   2. its notes carry no encoded zero-width padding from the email HTML.
+    domain = _sender_domain(sender)
+    for row in rows:
+        if not str(row.get("reference") or "").strip():
+            row["reference"] = _email_reference(row.get("name"), domain)
+        if row.get("notes"):
+            row["notes"] = bid_notes.sanitize(row["notes"])
+
     res = bid_opportunities.upsert_pulled(conn, rows, company_key)
     source = source or {}
     if source.get("message_id"):
@@ -538,12 +581,20 @@ def ingest_bid_email(conn, sender: str, subject: str, text: str,
                     sender=sender, subject=subject)
             except Exception as exc:
                 print(f"[bid-email] could not link email to bid {bid_id}: {exc}", flush=True)
-    with conn.cursor() as cur:
-        cur.execute("UPDATE bid_opportunities SET notes = COALESCE(notes,'') || %s "
-                    "WHERE company = %s AND source = 'pull' "
-                    "AND id IN (SELECT id FROM bid_opportunities WHERE company = %s "
-                    "ORDER BY id DESC LIMIT %s)",
-                    (f"\n\n--- from email {sender}: {subject[:200]} ---",
-                     company_key, company_key, max(1, res["created"])))
+
+    # The note belongs to the bids this email produced. The old query appended
+    # it to the newest N bids, which is how a BidPrime digest ended up printed
+    # on an unrelated BuildingConnected invitation. `ids` is the list the upsert
+    # actually touched.
+    ids = [bid_id for bid_id in (res.get("ids") or []) if bid_id]
+    marker = bid_notes.sanitize(
+        f"--- from email {sender}: {subject[:200]} ---")
+    if ids:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE bid_opportunities SET notes = COALESCE(notes,'') || %s "
+                "WHERE company = %s AND id = ANY(%s) "
+                "AND strpos(COALESCE(notes,''), %s) = 0",
+                (f"\n\n{marker}", company_key, ids, marker))
     conn.commit()
     return {**res, "note": note}

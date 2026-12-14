@@ -159,11 +159,16 @@
         {# ── Filter ─────────────────────────────────────────────────────── #}
         <div class="flex flex-wrap items-center gap-2 mb-4">
             <a href="/bids" class="px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors
-               {{ 'bg-slate-900 text-white border-slate-900' if not sel else 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300' }}">All</a>
+               {{ 'bg-slate-900 text-white border-slate-900' if not sel and not archived else 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300' }}">Active</a>
             {% for s in statuses %}
             <a href="/bids?status={{ s }}" class="px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors
-               {{ 'bg-slate-900 text-white border-slate-900' if sel == s else 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300' }}">{{ s }}</a>
+               {{ 'bg-slate-900 text-white border-slate-900' if sel == s and not archived else 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300' }}">{{ s }}</a>
             {% endfor %}
+            <a href="{{ '/bids' if archived else '/bids?archived=1' }}"
+               class="px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors
+               {{ 'bg-slate-900 text-white border-slate-900' if archived else 'bg-white text-slate-500 border-slate-200 hover:border-indigo-300' }}">
+                {{ 'Active board' if archived else 'Archived' }}{% if not archived and archived_count %} ({{ archived_count }}){% endif %}
+            </a>
         </div>
 
         {% if not rows %}
@@ -175,10 +180,22 @@
 
         {# ── Rows ───────────────────────────────────────────────────────── #}
         {% for b in rows %}
-        {% set days = (b.due_date - today).days if b.due_date else None %}
-        {% set overdue = days is not none and days < 0 and b.status not in ('won','lost','withdrawn') %}
-        {% set urgent  = days is not none and 0 <= days <= 10 and b.status not in ('won','lost','withdrawn') %}
-        <div class="bg-white rounded-2xl border {% if overdue %}border-red-300{% elif urgent %}border-amber-300{% else %}border-slate-200{% endif %} p-5 mb-4">
+        {% set due = b | bid_due %}
+        {% set overdue = due.state == 'overdue' %}
+        {% set urgent = due.state == 'urgent' %}
+        {% set submitted = due.state == 'submitted' %}
+        <div class="bg-white rounded-2xl border {% if overdue %}border-red-300{% elif urgent %}border-amber-300{% elif submitted %}border-blue-200{% else %}border-slate-200{% endif %} p-5 mb-4">
+            {% set sig = outcome_signals.get(b.id) %}
+            {% if sig %}
+            <div class="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                <p class="font-bold uppercase tracking-wide text-[10px]">Possible {{ sig.signal }} detected</p>
+                <p class="mt-0.5 opacity-80">{{ sig.evidence }}</p>
+                <form method="post" action="/api/bids/{{ b.id }}/outcome-signal" class="flex flex-wrap gap-2 mt-2">
+                    <button name="signal" value="{{ sig.signal }}" class="px-2.5 py-1 text-[11px] font-bold text-white bg-amber-700 rounded-lg hover:bg-amber-800">Mark {{ sig.signal }}</button>
+                    <button name="signal" value="dismiss" class="px-2.5 py-1 text-[11px] font-semibold text-amber-800 border border-amber-300 rounded-lg hover:bg-amber-100">Dismiss</button>
+                </form>
+            </div>
+            {% endif %}
             <div class="flex flex-wrap items-start justify-between gap-4">
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2 mb-1">
@@ -219,10 +236,8 @@
 
                 <div class="text-right shrink-0">
                     <p class="text-2xl font-black text-slate-900">{{ "${:,.0f}".format(b.bid_amount) if b.bid_amount else "—" }}</p>
-                    <p class="text-xs {% if overdue %}text-red-600 font-bold{% elif urgent %}text-amber-600 font-semibold{% else %}text-slate-400{% endif %}">
-                        {% if b.due_date %}
-                            {{ b.due_date.strftime("%b %d") }}{% if days is not none %} · {{ "overdue" if days < 0 else (days ~ "d" if days == 1 else days ~ "d left") }}{% endif %}
-                        {% else %}no due date{% endif %}
+                    <p class="text-xs {% if overdue %}text-red-600 font-bold{% elif urgent %}text-amber-600 font-semibold{% elif submitted %}text-blue-700 font-semibold{% else %}text-slate-400{% endif %}">
+                        {{ due.label }}
                     </p>
                 </div>
             </div>
@@ -231,6 +246,26 @@
             <details class="mt-3">
                 <summary class="text-xs font-semibold text-slate-500 cursor-pointer hover:text-indigo-600">Notes</summary>
                 <pre class="mt-2 text-xs text-slate-600 bg-slate-50 rounded-lg p-3 whitespace-pre-wrap font-sans">{{ b.notes }}</pre>
+            </details>
+            {% endif %}
+
+            {% set draft = followup_drafts.get(b.id) %}
+            {% if draft %}
+            <details class="mt-3 rounded-xl border border-slate-200 bg-slate-50">
+                <summary class="cursor-pointer px-3 py-2 text-xs font-bold text-slate-700 hover:text-indigo-700">
+                    Request status update — submitted {{ b.due_date.strftime("%b %d") if b.due_date else "" }}
+                </summary>
+                <form method="post" action="/api/bids/{{ b.id }}/request-status" class="p-3 pt-0 space-y-2">
+                    <input type="hidden" name="to_email" value="{{ draft.to_email }}">
+                    <input name="subject" value="{{ draft.subject }}"
+                           class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5">
+                    <textarea name="body" rows="7"
+                              class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 font-sans">{{ draft.body }}</textarea>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button class="text-xs font-bold px-3 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">Send check-in</button>
+                        <span class="text-[11px] text-slate-400">To {{ draft.to_email }} · edit before sending</span>
+                    </div>
+                </form>
             </details>
             {% endif %}
 
@@ -263,6 +298,16 @@
                         {% for s in statuses %}<option value="{{ s }}" {% if s == b.status %}selected{% endif %}>{{ s }}</option>{% endfor %}
                     </select>
                     <button class="text-xs font-semibold px-3 py-1.5 bg-slate-900 text-white rounded-lg hover:bg-slate-700">Set</button>
+                </form>
+
+                {# One click out of the pipeline. Lost asks first because it removes
+                   the card from the active board. #}
+                <form method="post" action="/api/bids/{{ b.id }}/outcome-signal" class="flex items-center gap-1">
+                    <button name="signal" value="won"
+                            class="text-xs font-semibold px-2.5 py-1.5 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-50">Won</button>
+                    <button name="signal" value="lost"
+                            onclick="return confirm('Mark this bid lost?')"
+                            class="text-xs font-semibold px-2.5 py-1.5 text-red-600 border border-red-200 rounded-lg hover:bg-red-50">Lost</button>
                 </form>
 
                 <form method="post" action="/api/bids/{{ b.id }}/amount" class="flex items-center gap-1">

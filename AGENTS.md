@@ -137,6 +137,7 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
 - Running real outbound email/SMS/AI calls during an audit. Use validation-only requests (missing fields, bad payloads, honeypots) instead.
 - Committing secrets, `.env` files, customer PII, or generated bank details.
 - Declaring a deploy successful without the post-deploy smoke check.
+- Changing published copy, ad creative, ad budgets, Page profile fields, or any other public-facing content without explicit approval for **that specific change**. Approval of one change is never standing permission for the next one. If a claim looks inaccurate, say so and wait — do not "correct" it.
 
 ---
 
@@ -151,7 +152,86 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
 
 ## 9. Brand, Legal & Compliance Notes
 
-- Do not claim a contractor licence that the business does not hold. `CONTRACTOR_LICENSE` is empty; do not add "licensed" copy without a real licence number.
+- **The business is licensed — never publish the licence number.** The owner supplies it directly when someone asks. "Licensed, bonded & insured" copy on the website, ads and the Facebook Page is approved and must not be stripped out. `CONTRACTOR_LICENSE` is empty *by choice* (the number is deliberately not in config or templates, so it cannot leak into a page); it is not evidence that no licence exists. An earlier version of this rule said the opposite and caused published copy to be rewritten without permission — do not repeat that.
 - Every marketing email must retain the physical address and an opt-out path (STOP/unsubscribe).
 - Suppression/DNC checks are mandatory on every outbound path. Never bypass `suppression.py`.
 - The AI voice assistant must identify itself as automated and honour "stop"/"remove me" immediately.
+
+---
+
+## 10. External Data Sources & Platform Access
+
+### Permit data
+
+- Source order in `permit_service.fetch_permits()` is **free municipal feed → Shovels → empty**. Do not reverse it. Shovels bills per row against a hard monthly cap (500 on the base plan), and calling it first for Virginia Beach and Norfolk — which publish free feeds — is what exhausted the allowance and starved the nine cities that have no feed. `test_permit_source_order.py` pins this.
+- Free feeds: **Virginia Beach** and **Norfolk** (ArcGIS open data). Shovels covers the rest: Chesapeake, Hampton, Newport News, Portsmouth, Suffolk, Williamsburg, York County, Richmond, Currituck County, Elizabeth City.
+- **Chesapeake has no public permit feed.** Its permits live in eBUILD (Accela), session-only; `docs/records-request.md` is the legitimate route. Never import its ArcGIS "Development Tracking" layer — that is land-use records with no applicant fields, and it looks like live permit supply.
+- Adding a jurisdiction is allowed only after verifying the endpoint returns real permit rows containing an address and a scope. "The city has an open-data portal" is not evidence of a permit feed — Richmond's portal, for example, has no permit dataset at all.
+
+### Facebook / Meta
+
+- `FB_PAGE_ID` and `FB_PAGE_TOKEN` are set in production; posting and Page-field updates work through the Graph API.
+- **Ad Center** (`/ad_center/create/...`) works without 2FA. **Ads Manager, Business Suite inbox and Planner are all gated behind Business Manager 2FA**, which is not enrolled. Do not promise messages, scheduling or campaign dashboards until it is.
+- Browser automation runs its own Chrome profile at `~/.cache/chrome-devtools-mcp/chrome-profile`. Signing into the owner's everyday Chrome does not carry over, and Chrome blocks remote debugging on the default profile.
+- Ads spend real money and budgets persist after the session ends. Never change a budget, schedule or creative without approval for that change (see §7).
+
+---
+
+## 11. Outbound Isolation & Test Fixture Privacy
+
+### Outbound channel isolation
+
+- `auto_reply.py` keeps **one transport circuit breaker per channel** — `consecutive["text"]` and `consecutive["email"]`. Three consecutive transport failures stop only that channel for the sweep; queued drafts for the healthy channel must keep sending. Never reintroduce a shared failure counter.
+- Policy holds (suppression, cadence, daily cap, replied) are reported as `transport=False` and must never trip a breaker. A text refusal rescued by the email fallback still counts against the text breaker.
+- `lead_enrich_loop.select_email_ready` is the **free email lane**: a lead with a real, non-`@lead.local` email is staged and sent without any Tracerfy lookup. Never gate existing-email outreach on the paid balance. A 402 must stop further lookups for that pass, not the send.
+- Regression coverage: `test_fire_all_channel_isolation.py`, `test_lead_enrich_loop.py`.
+
+### Test fixture privacy
+
+- **Never** use a real person's name, email address, phone number, street address, or account number in a unit test fixture.
+- Use generic placeholders: `Test Customer`, `owner@example.com`, `customer@example.com`, `+15555550100`, `123 Main St`.
+- Real owner and customer details belong in env vars or the secret store, never in the test suite. Historical fixtures may exist; do not add new ones and anonymise them when touched.
+
+### No-reply / notification addresses
+
+- `auto_reply.is_no_reply` is an **absolute block** in `blocked_reason`, `contact_policy_allows`, and `ensure_lead_reply`. Never stage or send email to `do-not-reply@*`, `noreply@*`, `no-reply@*`, `mailer-daemon@*`, or `postmaster@*` — including `do-not-reply@pro.thumbtack.com`.
+- A blocked email may still have a phone: drop only the email leg and let the SMS path run. With no phone, skip cleanly and stage nothing.
+- Thumbtack ingest must use a real Reply-To/body address or a `@lead.local` placeholder, never the system sender.
+
+### Row-shape resilience
+
+- Batch and CLI entry points (`fire_all_drafts`, research loops) must accept **both** `dict_row` rows and plain tuple rows. Normalize with a helper; never call `.get()` or index `["id"]` on an unnormalized row.
+
+### Operating invariants
+
+- **Never couple email delivery to SMS transport health or paid skip-trace credit balances.** A dead SMS campaign or a zero Tracerfy balance must not stop email drafts or the free email lane.
+- A disabled automation flag (`BOT_AUTO_SEND_EMAIL`, `LEAD_SOURCE_AUTO_EMAIL`, `LEAD_AUTO_SEND`) must log a clear `[startup-warning]` at boot so silent-off automation is visible in the container log.
+- The Broom deploy dir `/opt/bizstack/hosts` is an **rsync target, not a git checkout**. Sync from `~/bizstack-hosts`, then rebuild `bizstack-hosts-1`; never `git pull` there.
+
+
+---
+
+## 12. Estimating: calendar days are not billable hours
+
+- **Never multiply total project calendar days by 8 h/day.** Calendar days include
+  overnight drying and curing (drywall mud coats, sanding, primer and paint) when
+  nobody is on site. Billable time is the sum of **active hands-on hours per trade
+  task**, not the length of the schedule.
+- Price drywall and paint as separate task hours: layout/protection, framing and
+  header, board hang, tape and three mud coats (with overnight dry between coats),
+  sand/detail, primer plus two wall coats, door set/hardware, trim/caulk/fill, and
+  cleanup. Show the calendar span separately so the homeowner understands why the
+  job runs several days with fewer billed hours.
+- A **short return visit** (2 active hours or less) is charged a flat trip/mobilization
+  fee, not an 8-hour day and not a second full mobilization. The benchmark fee is
+  $150 per short return visit; the owner may override it in the estimate.
+- A standard ~7 ft × 9 ft interior partition wall (framing, board, 3-coat
+  mud/tape/sand, pre-hung door and header, trim, paint) benchmarks at **18–24 active
+  labor hours**, not 32–40. Stairwell/railing interference, out-of-square framing,
+  high walls and similar complexity are documented add-ons on top of that base.
+- This calibration does not relax any guardrail: the 36 in minimum clear stair width,
+  the 10 in minimum tread depth, field-measurement flags before door ordering, 10%
+  material waste, 25% material O&P, and all published scope exclusions stay as they
+  are. A code check that cannot be met stops the job and goes back to the homeowner.
+
+

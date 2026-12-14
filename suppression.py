@@ -211,6 +211,25 @@ def ensure_schema(db) -> None:
 
 
 # --------------------------------------------------------------------------
+# DNC scrub toggle
+# --------------------------------------------------------------------------
+
+def dnc_scrub_enabled() -> bool:
+    """Whether the DNC registry check is active.
+
+    Reads ``DNC_SCRUB_ENABLED`` from the environment. Defaults to ``True``
+    (backwards-compatible). Set to ``false``, ``0``, ``no``, or ``off`` to
+    pause the DNC registry check while keeping every other suppression kind
+    (internal opt-outs, unsubscribes, DMA, cadence, daily caps) fully active.
+
+    Use this when migrating from the BatchData DNC flag to a CRM-based scrub:
+    pause the old check, wire the new one, then flip back to ``true``.
+    """
+    val = (os.getenv("DNC_SCRUB_ENABLED") or "true").strip().lower()
+    return val not in ("false", "0", "no", "off")
+
+
+# --------------------------------------------------------------------------
 # reads
 # --------------------------------------------------------------------------
 
@@ -281,6 +300,7 @@ def is_suppressed(db, *, email="", phone="", name="", zipcode="",
     keep the same ``(blocked, reason)`` tuple contract they have always used.
     """
     channel = (channel or CHANNEL_ANY).strip().lower()
+    dnc_on = dnc_scrub_enabled()
     try:
         rows = find(db, email=email, phone=phone, name=name, zipcode=zipcode)
     except SuppressionUnavailable as exc:
@@ -292,6 +312,11 @@ def is_suppressed(db, *, email="", phone="", name="", zipcode="",
         if channel != CHANNEL_ANY and not _channel_blocked(entry_channel, channel):
             continue
         kind = (row.get("kind") or "").strip().lower()
+        # When the DNC scrub is paused, skip DNC-kind entries so the CRM
+        # replacement can take over. All other kinds (internal, unsubscribe,
+        # DMA) still block as usual.
+        if kind == KIND_DNC and not dnc_on:
+            continue
         why = row.get("reason") or kind or "suppressed"
         return True, f"{kind.upper() if kind else 'SUPPRESSED'}: {why}"
     return False, ""

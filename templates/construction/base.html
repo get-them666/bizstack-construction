@@ -13,6 +13,34 @@
 
       gtag('config', 'G-744XSDL07S');
     </script>
+    {# Nextdoor conversion pixel. Public marketing pages only: admin, portal,
+       crew and the unlisted tour are excluded so owner/customer activity is
+       not fed into the ad account's audiences. #}
+    {% set _pixel_path = request.url.path if request else '/' %}
+    {% if not (_pixel_path.startswith('/bids') or _pixel_path.startswith('/projects')
+               or _pixel_path.startswith('/portal') or _pixel_path.startswith('/crew')
+               or _pixel_path.startswith('/admin') or _pixel_path.startswith('/settings')
+               or _pixel_path.startswith('/payroll') or _pixel_path.startswith('/books')
+               or _pixel_path.startswith('/monitor') or _pixel_path.startswith('/login')
+               or _pixel_path.startswith('/tour')) %}
+    <!-- Nextdoor Pixel Code -->
+    <script type='text/javascript'>
+      !function(e,n){var t,p;e.ndp||((t=e.ndp=function(){
+      t.handleRequest?t.handleRequest.apply(t,arguments):t.queue.push(arguments)
+      }).queue=[],t.v=1,(p=n.createElement(e="script")).async=!0,
+      p.src="https://ads.nextdoor.com/public/pixel/ndp.js?id=0c51b96e-f8dc-4877-a535-81229061950c",
+      (n=n.getElementsByTagName(e)[0]).parentNode.insertBefore(p,n))
+      }(window,document);
+
+      ndp('init','0c51b96e-f8dc-4877-a535-81229061950c', {});
+      ndp('track','PAGE_VIEW');
+    </script>
+    <noscript>
+      <img height="1" width="1" style="display:none"
+         src="https://flask.nextdoor.com/pixel?pid=0c51b96e-f8dc-4877-a535-81229061950c&ev=PAGE_VIEW&noscript=1"/>
+    </noscript>
+    <!-- End Nextdoor Pixel Code -->
+    {% endif %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}{{ co.name }} | Licensed General Contractor — Hampton Roads, VA{% endblock %}</title>
@@ -336,6 +364,13 @@
                 <p class="mt-4 text-slate-400">
                     <a href="tel:{{ co.phone_e164 }}" class="font-semibold text-white hover:text-indigo-300">{{ co.phone }}</a> ·
                     <a href="mailto:{{ co.email }}" class="hover:text-indigo-300">{{ co.email }}</a>
+                </p>
+                <p class="mt-3 text-slate-400">
+                    <a href="https://www.facebook.com/BuildStackConstructionLLC/" target="_blank" rel="noopener"
+                       class="inline-flex items-center gap-2 hover:text-slate-200">
+                        <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.85c0-2.52 1.5-3.91 3.78-3.91 1.1 0 2.24.2 2.24.2v2.46h-1.26c-1.24 0-1.63.78-1.63 1.57v1.89h2.78l-.45 2.91h-2.33V22c4.78-.76 8.44-4.92 8.44-9.94Z"/></svg>
+                        <span>Follow the build on Facebook</span>
+                    </a>
                 </p>
                 <p class="mt-5" id="newsletter">
                     <span class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">The monthly home-maintenance email</span>
