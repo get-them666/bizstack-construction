@@ -861,7 +861,10 @@ def analytics(conn, company: str = "construction") -> dict:
 
 
 # --- C. invoicing ------------------------------------------------------------
-def next_invoice_number(conn, company: str = "construction") -> str:
+def next_invoice_number(conn, company: str = "construction", bid_id: int | None = None) -> str:
+    # Owner preference: invoice number matches the bid number.
+    if bid_id:
+        return str(int(bid_id))
     year = date.today().year
     with conn.cursor() as cur:
         cur.execute("SELECT invoice_number FROM bid_invoices WHERE company = %s "
@@ -883,7 +886,7 @@ def create_invoice(conn, bid_id: int, amount, company: str = "construction",
     amt = _money(amount)
     if amt is None or amt <= 0:
         raise ValueError("amount must be a positive number")
-    num = (invoice_number or "").strip() or next_invoice_number(conn, company)
+    num = (invoice_number or "").strip() or next_invoice_number(conn, company, bid_id=bid_id)
     issued = _date_or_none(issued_date) or _today()
     due = _date_or_none(due_date) or (issued + timedelta(days=30))
     with conn.cursor() as cur:
