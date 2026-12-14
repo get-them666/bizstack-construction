@@ -4576,3 +4576,4 @@ SIGNALWIRE_* all set ✓
 - Not deployed. No outbound sends.
 - Permits slice: additive lead_id/job_lead_id columns on bid_documents/sign_requests/portal_project_access/messages/payments (backfilled); permit workspace route/template mounted with docs/portal/signing components; no outbound sends.
 - Deposits slice: permit deposit link generator (signed /pay/deposit link, amount, copy) on permit workspace/card; portal self-serve payment confirmation form logs pending_verification in portal_payments + portal message; no outbound sends.
+- Portal payments: replaced self-serve 'I sent payment' form with real Zelle/ACH/card options.

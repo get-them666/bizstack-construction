@@ -19674,9 +19674,15 @@ async def portal_home(request: Request, bid: str = "", db=Depends(get_db)):
     if bids:
         selected = next((b for b in bids if int(b["id"]) == int(bid_int)), bids[0])
         data = _decorate_portal_data(portal_service.portal_data(db, selected["id"], client["id"]))
+    pay = deposit_instructions.details(lambda k: _get_setting(db, k))
+    try:
+        ach = deposit_instructions.ach_details(lambda k: _get_setting(db, k))
+    except Exception:
+        ach = pay
     return templates.TemplateResponse(request=request, name="portal.html", context={
         "client": client, "bids": bids, "selected": selected, "data": data,
         "portal_client": client, "preview": False,
+        "pay": {**pay, "account": ach.get("account", ""), "routing": ach.get("routing", pay.get("routing",""))},
         "notice": request.query_params.get("notice", ""),
         "error": request.query_params.get("error", ""),
     })
@@ -19690,10 +19696,16 @@ async def portal_preview(bid_id: int, request: Request, db=Depends(get_db)):
     if not bid:
         raise HTTPException(status_code=404, detail="Bid not found")
     data = _decorate_portal_data(portal_service.portal_data(db, bid_id, 0))
+    pay = deposit_instructions.details(lambda k: _get_setting(db, k))
+    try:
+        ach = deposit_instructions.ach_details(lambda k: _get_setting(db, k))
+    except Exception:
+        ach = pay
     return templates.TemplateResponse(request=request, name="portal.html", context={
         "client": {"name": "Owner preview", "email": "", "id": 0},
         "bids": [bid], "selected": bid, "data": data,
         "preview": True, "notice": "", "error": "",
+        "pay": {**pay, "account": ach.get("account", ""), "routing": ach.get("routing", pay.get("routing",""))},
     })
 
 

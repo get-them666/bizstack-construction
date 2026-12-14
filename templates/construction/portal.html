@@ -261,24 +261,47 @@
         </table>
       </div>
       <div class="mt-4 rounded-2xl bg-indigo-50 border border-indigo-200 p-4 text-sm text-indigo-900">
-        <strong>Pay online:</strong> open any invoice with a <b>Pay</b> button to pay by card or Zelle.
-        Card payments are recorded, receipted and posted to the books automatically.
-        <div class="mt-4 border-t border-slate-200 pt-4">
-          <p class="font-bold text-slate-900">Make a payment / pay deposit</p>
-          <p class="mt-1 text-xs text-slate-500">Send Zelle or ACH using the details on your deposit/payment link, then submit confirmation below (no need to text or email).</p>
-          <form method="post" action="/portal/payment-confirmation" class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input type="hidden" name="bid_id" value="{{ d.bid.id }}">
-            <input name="amount" type="number" min="1" step="0.01" required placeholder="Amount paid" class="px-3 py-2 rounded-lg border border-slate-200 text-sm">
-            <select name="method" class="px-3 py-2 rounded-lg border border-slate-200 text-sm">
-              <option value="zelle">Zelle</option>
-              <option value="ach">ACH</option>
-              <option value="card">Card</option>
-              <option value="other">Other</option>
-            </select>
-            <input name="reference" placeholder="Reference / transaction ID (optional)" class="px-3 py-2 rounded-lg border border-slate-200 text-sm sm:col-span-2">
-            <button class="px-4 py-2 rounded-lg bg-indigo-700 text-white text-sm font-bold sm:col-span-2">I've sent payment / submit confirmation</button>
-          </form>
-          <p class="mt-2 text-[11px] text-slate-500">This notifies the office for verification. It does not charge a card.</p>
+        <div class="mt-2">
+          <p class="font-bold text-slate-900">Make a payment</p>
+          <p class="mt-1 text-xs text-slate-500">Choose a payment method below. Card payments on an invoice are recorded automatically.</p>
+
+          {% if d.payable and not is_preview %}
+          <div class="mt-3 space-y-2">
+            {% for i in d.payable %}
+            <a href="/portal/pay/{{ d.bid.id }}/{{ i.id }}" class="flex items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 hover:bg-indigo-100">
+              <div>
+                <p class="text-sm font-semibold text-indigo-900">Pay {{ i.invoice_number or 'Invoice' }} by card</p>
+                <p class="text-xs text-indigo-700">{{ i.description or 'Invoice' }} · Amount due ${{ '{:,.2f}'.format(i.due|float) }}</p>
+              </div>
+              <span class="text-sm font-bold text-indigo-700">Pay now →</span>
+            </a>
+            {% endfor %}
+          </div>
+          {% endif %}
+
+          <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+              <p class="text-sm font-bold text-slate-900">Zelle</p>
+              {% if pay and pay.zelle_display %}
+              <p class="mt-1 text-sm text-slate-700">Send to <span class="font-semibold select-all">{{ pay.zelle_display }}</span></p>
+              <p class="mt-1 text-xs text-slate-500">Put your invoice/reference in the memo. Usually arrives in minutes.</p>
+              {% else %}
+              <p class="mt-1 text-sm text-slate-600">Call or text the office for Zelle details.</p>
+              {% endif %}
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p class="text-sm font-bold text-slate-900">ACH bank transfer</p>
+              {% if pay and pay.ach_ready %}
+              <p class="mt-1 text-xs text-slate-600">PNC Bank · {{ co.name }}</p>
+              <p class="mt-1 text-xs text-slate-600">Routing: <span class="font-mono select-all">{{ pay.routing }}</span></p>
+              <p class="mt-1 text-xs text-slate-600">Account: <span class="font-mono select-all">{{ pay.account }}</span></p>
+              <p class="mt-1 text-xs text-slate-500">Put your invoice/reference in the memo.</p>
+              {% else %}
+              <p class="mt-1 text-sm text-slate-600">Call or text the office for ACH details.</p>
+              {% endif %}
+            </div>
+          </div>
+          <p class="mt-3 text-[11px] text-slate-500">Questions? Call {{ co.phone }}. Card payments are recorded automatically.</p>
         </div>
         If anything looks wrong, call or text <a href="tel:{{ co.phone_e164 }}" class="font-bold underline">{{ co.phone }}</a> before sending money.
       </div>
