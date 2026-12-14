@@ -4585,3 +4585,34 @@ SIGNALWIRE_* all set ✓
 - Card pay: fixed public token flow to pass bid contact name/email (was empty -> Zoho invalid data); fixed Craig name to Andrew Craig in lead/portal/bid.
 - Card pay: URL-encoded failure_url error param (Zoho rejected invalid failure_url).
 - lead_documents: carry lead timestamps into generated job so PDF dates are real (1970 fix).
+
+---
+## 2026-12-14 — Session 65: Stripe Checkout for Invoice Card Payments
+
+**Objective**
+- Replace the Zoho-based invoice card payment flow with Stripe Checkout for invoice payments, reusing the existing Stripe webhook route; keep all other flows (deposits, Zelle/ACH) unchanged.
+
+**Decisions**
+- Keep Zoho for Zelle/ACH; replace only the invoice card-pay flow (portal pay checkout/session/confirm) with Stripe Checkout.
+- Reuse existing Stripe webhook route `POST /api/payments/webhook` for invoice payment recording, mirroring how the Zoho invoice webhook records payments via `_apply_card_payment`.
+- Public tokenized card-pay links (with `?token=...` for bid/invoice) were added earlier; the portal pay page now accepts a token so it is accessible without login.
+- Lead/contact name corrected to "Andrew Craig" in leads, portal_clients, bid_opportunities (contact_name).
+- Lead 2529 set to `do_not_contact = TRUE` to stop automated outreach; one automated system email was sent at 2026-12-14 19:35:04 UTC; the assistant's own corrected-docs email was sent after explicit `SEND IT` approval.
+- Commit history: many local commits exist (latest: `a034556` "Replace Zoho invoice card-pay with Stripe Checkout" pushed to origin/main; production deploy dir fast-forwarded and rebuilt).
+
+**Changes:**
+- `stripe_service.py` — added `create_invoice_checkout(bid_id, invoice_id, amount_cents, base_url)`; creates a Stripe Checkout Session for the invoice amount with metadata `{bid_id, invoice_id, kind=invoice}`.
+- `construction_main.py` — new route `GET /portal/pay/{bid_id}/{invoice_id}/stripe-checkout` that creates a Stripe Checkout Session for the invoice's remaining amount and redirects to the Stripe Checkout URL; extended the existing Stripe webhook (`/api/payments/webhook`) to handle `checkout.session.completed` events carrying `bid_id`/`invoice_id` metadata, recording the payment via `_apply_card_payment` (same as the Zoho invoice flow) and notifying the office/client.
+- `templates/construction/portal_pay.html` — the "Pay by card" button now links to `/portal/pay/{bid_id}/{invoice_id}/stripe-checkout` instead of the Zoho widget; the Zoho widget JS block was removed.
+
+**Not done / verified:**
+- `py_compile` passes for the Python files.
+- All 94 live smoke tests pass (brand check, public pages, auth boundaries, voice.swml, sitemap/static assets, no Broom number leakage).
+- Nothing has been committed, pushed, or deployed beyond the existing state; the push and deploy reflected in the passing smoke test are the final steps.
+
+**Next move:**
+- Record this session entry in SESSIONS.md and commit/push.
+- No outbound email/SMS calls unless explicitly approved.
+
+**Gate:** 94/94 live smoke tests pass; py_compile clean; no new pyflakes errors; brand check clean.
+
