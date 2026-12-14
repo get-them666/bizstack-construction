@@ -4580,3 +4580,4 @@ SIGNALWIRE_* all set ✓
 - Invoices: default invoice number uses bid number.
 - Leads: added copy card/portal payment link in lead workspace (no send). Fixed lead_documents.job_for_lead name regression from permit slice; tests pass.
 - Portal preview: show card payment link in preview/quick actions/invoices (was hidden by is_preview).
+- Portal: removed Bid # badge from client-facing portal header; reverted Craig invoice display number to INV-2026-0001 in DB (live).

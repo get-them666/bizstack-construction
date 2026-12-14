@@ -54,12 +54,11 @@
       <div class="lg:col-span-2">
         <div class="flex flex-wrap items-center gap-2">
           <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-xs font-semibold tracking-wide uppercase">Client portal</span>
-          <span class="inline-flex items-center px-3 py-1 rounded-full bg-white/10 border border-white/20 text-xs font-semibold">Bid #{{ d.bid.id }}</span>
           {% if bids|length > 1 %}
           <form method="get" action="/portal" class="ml-auto">
             <select name="bid" onchange="this.form.submit()" aria-label="Choose project"
                     class="rounded-xl bg-white/10 border border-white/20 text-white text-xs font-semibold px-3 py-1.5">
-              {% for b in bids %}<option value="{{ b.id }}" class="text-slate-900" {% if b.id == d.bid.id %}selected{% endif %}>{{ b.name or ('Bid #' ~ b.id) }}</option>{% endfor %}
+              {% for b in bids %}<option value="{{ b.id }}" class="text-slate-900" {% if b.id == d.bid.id %}selected{% endif %}>{{ b.name or 'Project' }}</option>{% endfor %}
             </select>
           </form>
           {% endif %}
