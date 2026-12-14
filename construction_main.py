@@ -20322,8 +20322,7 @@ async def portal_pay_session(bid_id: int, invoice_id: int, request: Request,
             reference=_payment_reference(bid_id, invoice_id),
             email=pay_email, name=pay_name,
             success_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}?paid=1{token_q}",
-            failure_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}"
-                        f"?error=The+card+payment+did+not+complete{token_q}",
+            failure_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}?error=" + urllib.parse.quote("The card payment did not complete") + token_q,
             setting=_setting_getter(db))
     except zoho_payments.ZohoPaymentsError as exc:
         return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})

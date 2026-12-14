@@ -4583,3 +4583,4 @@ SIGNALWIRE_* all set ✓
 - Portal: removed Bid # badge from client-facing portal header; reverted Craig invoice display number to INV-2026-0001 in DB (live).
 - Card pay: made /portal/pay public via signed token; lead workspace/portal now use tokenized public card-pay links (no login required for that invoice).
 - Card pay: fixed public token flow to pass bid contact name/email (was empty -> Zoho invalid data); fixed Craig name to Andrew Craig in lead/portal/bid.
+- Card pay: URL-encoded failure_url error param (Zoho rejected invalid failure_url).
