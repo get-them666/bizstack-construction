@@ -20258,9 +20258,12 @@ async def portal_pay_page(bid_id: int, invoice_id: int, request: Request,
         logger.warning("[portal pay] payment details unavailable: %s", exc)
         pay = {"zelle": "", "zelle_display": "", "account": "", "routing": "",
                "ach_ready": False, "ready": False}
+    bid = bid_opportunities.get_bid(db, bid_id, _BID_COMPANY) or {"id": bid_id}
+    if not client:
+        client = {"name": bid.get("contact_name") or "Client", "email": bid.get("contact_email") or "", "id": 0}
     return templates.TemplateResponse(request=request, name="portal_pay.html", context={
         "client": client,
-        "bid": bid_opportunities.get_bid(db, bid_id, _BID_COMPANY) or {"id": bid_id},
+        "bid": bid,
         "invoice": inv,
         "due": portal_service.amount_due(inv),
         "pay": pay,
@@ -20310,12 +20313,14 @@ async def portal_pay_session(bid_id: int, invoice_id: int, request: Request,
         return JSONResponse(status_code=400, content={"ok": False, "error": "This invoice is already paid."})
     try:
         token_q = f"&token={urllib.parse.quote(token)}" if token else ""
+        pay_email = (client or {}).get("email") or inv.get("contact_email") or (bid_opportunities.get_bid(db, bid_id, _BID_COMPANY) or {}).get("contact_email") or ""
+        pay_name = (client or {}).get("name") or inv.get("contact_name") or (bid_opportunities.get_bid(db, bid_id, _BID_COMPANY) or {}).get("contact_name") or ""
         session = await asyncio.to_thread(
             zoho_payments.create_session, due,
             description=(f"{company()['name']} - {inv.get('description') or 'Project payment'}"),
             invoice_number=(inv.get("invoice_number") or f"INV-{invoice_id}"),
             reference=_payment_reference(bid_id, invoice_id),
-            email=(client or {}).get("email") or "", name=(client or {}).get("name") or "",
+            email=pay_email, name=pay_name,
             success_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}?paid=1{token_q}",
             failure_url=f"https://{company()['domain']}/portal/pay/{bid_id}/{invoice_id}"
                         f"?error=The+card+payment+did+not+complete{token_q}",
