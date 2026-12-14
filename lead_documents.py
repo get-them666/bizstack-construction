@@ -74,6 +74,10 @@ def job_for_lead(lead: dict) -> dict:
     job["location"] = lead.get("address") or ""
     job["bid_amount"] = TOTAL
     job["reference"] = lead.get("source_ref") or ""
+    # Preserve timestamps so generated PDFs show a real date (not 1970 epoch).
+    for k in ("created_at", "updated_at"):
+        if lead.get(k) and not job.get(k):
+            job[k] = lead.get(k)
     return job
 
 
@@ -93,6 +97,8 @@ def job_for_job_lead(job_lead: dict) -> dict:
         "owner": job_lead.get("contractor_name") or "",
         "description": job_lead.get("job_description") or "",
         "reference": job_lead.get("permit_number") or "",
+        "created_at": job_lead.get("created_at"),
+        "updated_at": job_lead.get("updated_at"),
     }
 
 
