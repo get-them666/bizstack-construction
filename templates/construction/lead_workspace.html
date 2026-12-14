@@ -156,6 +156,19 @@
                         {% if portal_bid_id %}
                         <a href="/portal/preview/{{ portal_bid_id }}" class="inline-flex mt-3 text-sm font-semibold text-indigo-700 hover:underline">Preview what the client sees →</a>
                         {% endif %}
+                        {% if linked_bid %}
+                        <div class="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-sm">
+                            <p class="font-semibold text-slate-800">Linked job record: Bid #{{ linked_bid.id }} — {{ linked_bid.name }}</p>
+                            <p class="text-xs text-slate-500 mt-1">{{ linked_bid.status }}{% if linked_bid.bid_amount %} · ${{ '{:,.2f}'.format(linked_bid.bid_amount|float) }}{% endif %}</p>
+                            <div class="mt-2 flex flex-wrap gap-2 text-xs">
+                                <a href="/bids/{{ linked_bid.id }}?view=bid" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:border-indigo-300">Open full bid tools</a>
+                                <a href="/bids/{{ linked_bid.id }}/contract.pdf" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:border-indigo-300">Contract PDF</a>
+                                {% if bid_sign_link %}<a href="{{ bid_sign_link }}" class="px-2.5 py-1.5 rounded-lg border border-emerald-200 text-emerald-700 hover:border-emerald-300">Signing link</a>{% endif %}
+                                {% if bid_portal_account %}<span class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">Portal: {{ bid_portal_account.email }}</span>{% else %}<span class="px-2.5 py-1.5 rounded-lg bg-slate-50 text-slate-500 border border-slate-200">No portal account yet</span>{% endif %}
+                                {% if bid_signature.signed %}<span class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">Signed by {{ bid_signature.name }}</span>{% else %}<span class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">Not signed</span>{% endif %}
+                            </div>
+                        </div>
+                        {% endif %}
                         {% if request.query_params.get('documents') %}
                         <p class="mt-2 text-xs font-semibold text-emerald-700">Attached {{ request.query_params.get('documents') }} documents to this lead and its client portal.</p>
                         {% endif %}

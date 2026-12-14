@@ -5421,7 +5421,18 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
         )
         payments = cur.fetchall()
 
+    # Unified workspace: show the linked bid (if any) and its docs/portal.
+    linked_bid = None
+    with db.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM bid_opportunities WHERE company = %s AND (lead_id = %s OR id = %s) "
+            "ORDER BY CASE WHEN lead_id = %s THEN 0 ELSE 1 END, id DESC LIMIT 1;",
+            (_BID_COMPANY, lead_id, lead.get("canonical_bid_id"), lead_id),
+        )
+        linked_bid = cur.fetchone()
     portal_bid_id = job_documents._synthetic_bid_id(db, lead_id)
+    if not portal_bid_id and linked_bid:
+        portal_bid_id = linked_bid["id"]
     documents = []
     if portal_bid_id:
         try:
@@ -5429,6 +5440,28 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
                 db, portal_bid_id, _BID_COMPANY) if not d.get("superseded_at")]
         except Exception as exc:
             logger.warning("[leads] documents unavailable for lead %s: %s", lead_id, exc)
+
+    bid_signature = {"signed": False}
+    bid_signing_request = {"sent": False}
+    bid_sign_link = ""
+    bid_portal_account = None
+    if linked_bid:
+        try:
+            bid_signing.ensure_schema(db)
+            bid_signature = bid_signing.describe(bid_signing.latest(db, linked_bid["id"], _BID_COMPANY))
+        except Exception:
+            pass
+        try:
+            contract_signing.ensure_schema(db)
+            bid_signing_request = contract_signing.describe(db, linked_bid["id"], _BID_COMPANY)
+            if bid_signing_request.get("token"):
+                bid_sign_link = f"https://{company()['domain']}/sign/{bid_signing_request['token']}"
+        except Exception:
+            pass
+        try:
+            bid_portal_account = portal_service.linked_client_for_bid(db, linked_bid["id"])
+        except Exception:
+            pass
 
     return templates.TemplateResponse(
         request=request,
@@ -5441,6 +5474,11 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
             "payments": payments,
             "documents": documents,
             "portal_bid_id": portal_bid_id,
+            "linked_bid": linked_bid,
+            "bid_signature": bid_signature,
+            "bid_signing_request": bid_signing_request,
+            "bid_sign_link": bid_sign_link,
+            "bid_portal_account": bid_portal_account,
             "statuses": LEAD_STATUSES,
             "status_labels": STATUS_LABELS,
             "progress_statuses": [stage for stage in LEAD_STATUSES if stage != "lost"],
@@ -14283,6 +14321,17 @@ async def bid_detail_page(bid_id: int, request: Request, db=Depends(get_db)):
     bid = bid_opportunities.get_bid(db, bid_id, _BID_COMPANY)
     if not bid:
         return RedirectResponse(url="/bids?missing=1", status_code=status.HTTP_303_SEE_OTHER)
+
+    # Unified workspace: a bid linked to a lead opens in the lead workspace.
+    if request.query_params.get("view") != "bid":
+        lead_id = bid.get("lead_id")
+        if not lead_id:
+            with db.cursor() as cur:
+                cur.execute("SELECT id FROM leads WHERE canonical_bid_id = %s LIMIT 1;", (bid_id,))
+                row = cur.fetchone()
+                lead_id = row.get("id") if row else None
+        if lead_id:
+            return RedirectResponse(url=f"/leads/{lead_id}#documents", status_code=status.HTTP_303_SEE_OTHER)
 
     costs = []
     summary = {}

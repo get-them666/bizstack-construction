@@ -4568,3 +4568,9 @@ SIGNALWIRE_* all set ✓
 **Verification:** `python3 -m pytest test_bid_sources_bc.py -q` → 9 passed; pyflakes clean on the two changed files. (This sandbox lacks psycopg/fastapi; run with the repo venv.) Full quality gate not run from here.
 
 **Deploy:** not run in this session (no production container access from here).
+
+## 2026-12-14 - Session 65: Craig linkage + unified workspace slice
+
+- Production DB (approved COMMIT, additive only): linked lead 2529 <-> project 46 <-> bid 18730; added legacy_record_mappings and additive link columns; no deletes. Counts unchanged. Pre-existing orphans left untouched (portal_project_access 2, portal_messages 3).
+- Code (local, uncommitted): /bids/{id} redirects to linked /leads/{id} unified workspace (view=bid bypass for full bid tools). Lead workspace loads linked bid and shows docs/portal/signing/contract links. Signature pad JS fixed for duplicate IDs and mobile/touch binding.
+- Not deployed. No outbound sends.
