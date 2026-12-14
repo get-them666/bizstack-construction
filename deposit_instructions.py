@@ -113,24 +113,43 @@ def ach_details(get) -> dict:
 
 
 # --- links -------------------------------------------------------------------
-def reference(lead_id: int) -> str:
-    return f"DEP-{int(lead_id):05d}"
+def reference(record_id: int, kind: str = "lead") -> str:
+    prefix = "DEP" if kind == "lead" else ("PERMIT" if kind == "job_lead" else "BID")
+    return f"{prefix}-{int(record_id):05d}"
 
 
-def link(lead_id: int, days: int = LINK_DAYS) -> str:
-    token = auth_service.sign_token({"t": "deposit", "lead": int(lead_id),
-                                     "exp": time.time() + days * 86400})
+def link(record_id: int, days: int = LINK_DAYS, *, kind: str = "lead", amount_cents: int = 0) -> str:
+    payload = {"t": "deposit", "lead": int(record_id), "kind": kind,
+               "exp": time.time() + days * 86400}
+    if amount_cents:
+        payload["amount_cents"] = int(amount_cents)
+    token = auth_service.sign_token(payload)
     return f"/pay/deposit/{token}"
 
 
-def lead_from_token(token: str):
+def record_from_token(token: str):
     payload = auth_service.verify_token(token or "")
     if not payload or payload.get("t") != "deposit":
         return None
     try:
-        return int(payload["lead"])
+        rid = int(payload["lead"])
     except (KeyError, TypeError, ValueError):
         return None
+    kind = payload.get("kind") or "lead"
+    if kind not in ("lead", "job_lead", "bid"):
+        kind = "lead"
+    try:
+        amount_cents = int(payload.get("amount_cents") or 0)
+    except (TypeError, ValueError):
+        amount_cents = 0
+    return {"kind": kind, "id": rid, "amount_cents": amount_cents}
+
+
+def lead_from_token(token: str):
+    rec = record_from_token(token)
+    if not rec or rec["kind"] != "lead":
+        return None
+    return rec["id"]
 
 
 # --- printed instructions ----------------------------------------------------

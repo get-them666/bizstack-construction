@@ -5534,6 +5534,29 @@ async def job_lead_workspace_page(job_id: int, request: Request, db=Depends(get_
     })
 
 
+
+@app.get("/api/job-leads/{job_id}/deposit-link")
+async def job_lead_deposit_link(job_id: int, request: Request, amount: str = "", db=Depends(get_db)):
+    require_admin(request)
+    with db.cursor() as cur:
+        cur.execute("SELECT * FROM job_leads WHERE id=%s;", (job_id,))
+        jl = cur.fetchone()
+    if not jl:
+        return JSONResponse(content={"error": "Permit lead not found"}, status_code=404)
+    try:
+        amount_cents = int(float(amount) * 100) if str(amount).strip() else 0
+    except ValueError:
+        return JSONResponse(content={"error": "Invalid amount"}, status_code=400)
+    if amount_cents <= 0:
+        amount_cents = int(round(float(jl.get("estimated_value") or 0) * 100 * 0.30)) if jl.get("estimated_value") else 0
+    if amount_cents <= 0:
+        return JSONResponse(content={"error": "Enter a deposit amount first."}, status_code=400)
+    pay = deposit_instructions.details(lambda k: _get_setting(db, k))
+    if not pay["ready"]:
+        return JSONResponse(content={"error": "No payment details saved on /settings yet."}, status_code=400)
+    url = f"https://{company()['domain']}{deposit_instructions.link(job_id, kind='job_lead', amount_cents=amount_cents)}"
+    return JSONResponse(content={"ok": True, "url": url, "amount_cents": amount_cents, "reference": deposit_instructions.reference(job_id, 'job_lead')})
+
 @app.post("/api/job-leads/{job_id}/prepare-documents")
 async def job_lead_prepare_documents(job_id: int, request: Request, db=Depends(get_db)):
     is_authed, _ = require_auth(request)
@@ -9933,31 +9956,37 @@ async def delete_lead(lead_id: int, request: Request, db=Depends(get_db)):
 
 @app.get("/pay/deposit/{token}", response_class=HTMLResponse)
 async def deposit_pay_page(token: str, request: Request, db=Depends(get_db)):
-    """Public, no login: what is due and how to pay it.
-
-    The token is signed and expires, so a forwarded link stops quoting an old
-    price instead of working forever. Client details other than the project
-    type are deliberately not rendered.
-    """
-    lead_id = deposit_instructions.lead_from_token(token)
+    """Public, no login: what is due and how to pay it."""
+    rec = deposit_instructions.record_from_token(token)
     lead = None
-    if lead_id:
+    amount_cents = 0
+    ref = deposit_instructions.reference(0)
+    if rec:
+        ref = deposit_instructions.reference(rec["id"], rec.get("kind") or "lead")
+        amount_cents = int(rec.get("amount_cents") or 0)
         with db.cursor() as cur:
-            cur.execute(
-                "SELECT id, name, project_type, deposit_cents, deposit_status "
-                "FROM leads WHERE id = %s;", (lead_id,))
-            lead = cur.fetchone()
+            if rec["kind"] == "job_lead":
+                cur.execute("SELECT id, 'Permit job'::text AS name, COALESCE(work_type, job_description, 'Permit project') AS project_type, %s::int AS deposit_cents, status AS deposit_status, address FROM job_leads WHERE id = %s;", (amount_cents, rec["id"]))
+                lead = cur.fetchone()
+            elif rec["kind"] == "bid":
+                cur.execute("SELECT id, COALESCE(contact_name,name) AS name, COALESCE(name,'Project') AS project_type, %s::int AS deposit_cents, status AS deposit_status, location AS address FROM bid_opportunities WHERE id=%s;", (amount_cents, rec["id"]))
+                lead = cur.fetchone()
+            else:
+                cur.execute("SELECT id, name, project_type, deposit_cents, deposit_status, address FROM leads WHERE id = %s;", (rec["id"],))
+                lead = cur.fetchone()
+                if lead and not amount_cents:
+                    amount_cents = lead_deposit_cents(db, lead)
     pay = {"zelle": "", "zelle_display": "", "account": "", "ach_ready": False, "ready": False}
     if lead:
         try:
             pay = deposit_instructions.ach_details(lambda k: _get_setting(db, k))
         except deposit_instructions.NotConfigured as e:
-            logger.warning("[deposit] payment details unavailable for lead=%s: %s", lead_id, e)
+            logger.warning("[deposit] payment details unavailable: %s", e)
+        if amount_cents and not lead.get("deposit_cents"):
+            lead["deposit_cents"] = amount_cents
     return templates.TemplateResponse(
         request=request, name="deposit_pay.html",
-        context={"lead": lead, "pay": pay,
-                 "reference": deposit_instructions.reference(lead_id or 0),
-                 "expired": lead is None},
+        context={"lead": lead, "pay": pay, "reference": ref, "expired": lead is None},
         headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"},
     )
 
@@ -19589,6 +19618,37 @@ def _finish_portal_login(row: dict) -> RedirectResponse:
         max_age=auth_service.SESSION_TTL_SECONDS)
     return resp
 
+
+
+@app.post("/portal/payment-confirmation")
+async def portal_payment_confirmation(request: Request, bid_id: int = Form(...), amount: str = Form(""), method: str = Form("zelle"), reference: str = Form(""), db=Depends(get_db)):
+    client = _require_portal_client(request, db)
+    if not client:
+        return RedirectResponse(url="/portal/login", status_code=status.HTTP_303_SEE_OTHER)
+    if not portal_service.can_view_bid(db, client["id"], client.get("email",""), bid_id):
+        return RedirectResponse(url="/portal?error=Not+allowed", status_code=status.HTTP_303_SEE_OTHER)
+    try:
+        amount_cents = int(round(float(amount) * 100))
+    except Exception:
+        amount_cents = 0
+    if amount_cents <= 0:
+        return RedirectResponse(url=f"/portal?bid={bid_id}&error=Enter+a+valid+amount", status_code=status.HTTP_303_SEE_OTHER)
+    pid = f"confirm_{bid_id}_{int(time.time())}_{uuid.uuid4().hex[:8]}"
+    try:
+        with db.cursor() as cur:
+            cur.execute("""INSERT INTO portal_payments (bid_id, invoice_id, payments_session_id, payment_id, amount_cents, status, raw)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                        (int(bid_id), 0, "self-serve", pid, amount_cents, "pending_verification",
+                         json.dumps({"method": method, "reference": reference, "client_id": client.get("id"), "email": client.get("email"), "source": "portal_confirmation"})))
+            db.commit()
+    except Exception as exc:
+        logger.warning("[portal] payment confirmation failed bid=%s: %s", bid_id, exc)
+        return RedirectResponse(url=f"/portal?bid={bid_id}&error=Could+not+save+confirmation", status_code=status.HTTP_303_SEE_OTHER)
+    try:
+        portal_service.post_message(db, bid_id, client.get("id"), f"Payment confirmation submitted: ${amount_cents/100:,.2f} via {method}. Ref: {reference or 'n/a'}. (Pending verification)", role="client")
+    except Exception:
+        pass
+    return RedirectResponse(url=f"/portal?bid={bid_id}&notice=Payment+confirmation+received.+We+will+verify+it+shortly.", status_code=status.HTTP_303_SEE_OTHER)
 
 @app.post("/portal/logout")
 async def portal_logout():
