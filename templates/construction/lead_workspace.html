@@ -104,6 +104,23 @@
                     </p>
                     {% endif %}
 
+                    {% if linked_bid %}
+                    <div class="mt-4 rounded-xl border border-slate-200 bg-white p-4">
+                        <p class="text-sm font-bold text-slate-900">Payment / card link</p>
+                        <p class="mt-1 text-xs text-slate-500">Share a card payment link (portal invoice) or the deposit link above. Nothing is sent automatically.</p>
+                        <div class="mt-2 flex flex-wrap items-center gap-2">
+                            {% if portal_card_pay_url %}
+                            <input id="lead-card-pay" type="text" readonly value="{{ portal_card_pay_url }}" class="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700">
+                            <button id="copy-lead-card-pay" type="button" class="px-3 py-2 text-sm font-semibold border border-slate-200 rounded-xl hover:bg-slate-50">Copy card payment link</button>
+                            <span class="text-xs text-slate-500">{{ portal_card_pay_label }}</span>
+                            {% else %}
+                            <a href="/portal/preview/{{ linked_bid.id }}" class="px-3 py-2 text-sm font-semibold border border-indigo-200 text-indigo-700 rounded-xl hover:bg-indigo-50">Open portal / card payment</a>
+                            <span class="text-xs text-slate-500">No payable invoice found yet.</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                    {% endif %}
+
                     {% if project %}
                     <div class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
                         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -268,4 +285,15 @@
 
 {% block scripts %}
 {% include "_shell_script.html" %}
+<script>
+(function(){
+  var btn = document.getElementById('copy-lead-card-pay');
+  var inp = document.getElementById('lead-card-pay');
+  if (!btn || !inp) return;
+  btn.addEventListener('click', async function(){
+    try { await navigator.clipboard.writeText(inp.value); btn.textContent = 'Copied'; setTimeout(function(){ btn.textContent='Copy card payment link'; }, 1200); }
+    catch(e){ inp.select(); document.execCommand('copy'); btn.textContent='Copied'; setTimeout(function(){ btn.textContent='Copy card payment link'; }, 1200); }
+  });
+})();
+</script>
 {% endblock %}

@@ -4578,3 +4578,4 @@ SIGNALWIRE_* all set ✓
 - Deposits slice: permit deposit link generator (signed /pay/deposit link, amount, copy) on permit workspace/card; portal self-serve payment confirmation form logs pending_verification in portal_payments + portal message; no outbound sends.
 - Portal payments: replaced self-serve 'I sent payment' form with real Zelle/ACH/card options.
 - Invoices: default invoice number uses bid number.
+- Leads: added copy card/portal payment link in lead workspace (no send). Fixed lead_documents.job_for_lead name regression from permit slice; tests pass.

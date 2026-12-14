@@ -5445,6 +5445,8 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
     bid_signing_request = {"sent": False}
     bid_sign_link = ""
     bid_portal_account = None
+    portal_card_pay_url = ""
+    portal_card_pay_label = ""
     if linked_bid:
         try:
             bid_signing.ensure_schema(db)
@@ -5460,6 +5462,20 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
             pass
         try:
             bid_portal_account = portal_service.linked_client_for_bid(db, linked_bid["id"])
+        except Exception:
+            pass
+        try:
+            with db.cursor() as cur:
+                cur.execute(
+                    """SELECT id, invoice_number, COALESCE(amount,0)-COALESCE(amount_paid,0) AS due
+                       FROM bid_invoices WHERE bid_id=%s AND company=%s AND status IN ('sent','overdue','partial')
+                       ORDER BY id DESC LIMIT 1""",
+                    (linked_bid["id"], _BID_COMPANY),
+                )
+                inv = cur.fetchone()
+            if inv and float(inv.get("due") or 0) > 0:
+                portal_card_pay_url = f"https://{company()['domain']}/portal/pay/{linked_bid['id']}/{inv['id']}"
+                portal_card_pay_label = f"Invoice {inv.get('invoice_number') or inv['id']}"
         except Exception:
             pass
 
@@ -5479,6 +5495,8 @@ async def lead_workspace_page(lead_id: int, request: Request, db=Depends(get_db)
             "bid_signing_request": bid_signing_request,
             "bid_sign_link": bid_sign_link,
             "bid_portal_account": bid_portal_account,
+            "portal_card_pay_url": portal_card_pay_url,
+            "portal_card_pay_label": portal_card_pay_label,
             "statuses": LEAD_STATUSES,
             "status_labels": STATUS_LABELS,
             "progress_statuses": [stage for stage in LEAD_STATUSES if stage != "lost"],

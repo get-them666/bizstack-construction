@@ -70,7 +70,7 @@ DOCUMENTS = (
 def job_for_lead(lead: dict) -> dict:
     """Shape a leads row for the universal document builders."""
     job = job_documents._build_job_dict_from_lead(dict(lead))
-    job["name"] = job.get("name") or "French doors and partition wall"
+    job["name"] = "French doors and partition wall"
     job["location"] = lead.get("address") or ""
     job["bid_amount"] = TOTAL
     job["reference"] = lead.get("source_ref") or ""
