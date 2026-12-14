@@ -19,10 +19,10 @@ storing a `bid_documents` row, so even a converted lead's portal showed
 - `job_documents.py` — `ensure_synthetic_bid()`: creates or returns the same
   `project_<lead_id>_bid_id` anchor already used by signing/portal provisioning,
   without drafting or sending any message.
-- `lead_documents.py` (new) — approved two-item estimate ($1,650 + $6,350,
-  $7,950 together) rendered as SOW, itemized quote and contract and stored on
-  that bid with `supersede=True`. No customer identifiers are hardcoded; names
-  and address are read from the lead row.
+- `lead_documents.py` (new) — approved two-item estimate recalibrated to active
+  hours ($1,650 + $5,140, $6,740 together, one mobilization) rendered as SOW,
+  itemized quote and contract and stored on that bid with `supersede=True`. No
+  customer identifiers are hardcoded; names and address are read from the lead row.
 - `construction_main.py` — `POST /api/leads/{lead_id}/prepare-documents`
   (prepare only: no email, SMS or AI call) and an owner-only
   `GET /leads/{lead_id}/documents/{doc_id}`; the lead workspace now passes the
