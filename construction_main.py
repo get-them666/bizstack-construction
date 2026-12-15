@@ -3663,7 +3663,8 @@ def _bid_document_tools(db, owner_email: str):
                                            content_type="application/pdf",
                                            bytes_count=len(pdf),
                                            uploaded_by=owner_email,
-                                           document_type="sow")
+                                           document_type="sow",
+                                           supersede=True)
             created.append("sow")
         except Exception as e:
             return {"ok": False, "error": f"SOW generation failed: {e}"}
@@ -3678,7 +3679,8 @@ def _bid_document_tools(db, owner_email: str):
                                            content_type="application/pdf",
                                            bytes_count=len(pdf),
                                            uploaded_by=owner_email,
-                                           document_type="itemized")
+                                           document_type="itemized",
+                                           supersede=True)
             created.append("itemized")
         except Exception as e:
             return {"ok": False, "error": f"Itemized pricing generation failed: {e}"}
@@ -3693,7 +3695,8 @@ def _bid_document_tools(db, owner_email: str):
                                            content_type="application/pdf",
                                            bytes_count=len(pdf),
                                            uploaded_by=owner_email,
-                                           document_type="contract")
+                                           document_type="contract",
+                                           supersede=True)
             created.append("contract")
         except Exception as e:
             return {"ok": False, "error": f"Contract generation failed: {e}"}

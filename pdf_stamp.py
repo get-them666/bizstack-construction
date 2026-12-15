@@ -17,10 +17,15 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
-# A record with no timestamps still has to render deterministically. The epoch is
-# deliberately obviously-not-a-real-date rather than today, so a document stamped
-# 1970 is visible in a PDF viewer instead of quietly looking correct.
-_UNKNOWN = datetime(1970, 1, 1, tzinfo=timezone.utc)
+# A record with no timestamps still needs a real, readable date on the document.
+# Falling back to the epoch produced "January 01, 1970" on customer-facing PDFs.
+_UNKNOWN = None  # sentinel; resolved at call time to avoid a fake historic date
+
+
+def _fallback_date() -> datetime:
+    # No 1970 on customer docs. Keep deterministic within the same UTC day.
+    today = datetime.now(timezone.utc).date()
+    return datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
 
 
 def _as_datetime(value) -> datetime | None:
@@ -47,7 +52,10 @@ def document_date(record: dict | None) -> datetime:
         resolved = _as_datetime((record or {}).get(key))
         if resolved is not None:
             return resolved
-    return _UNKNOWN
+    # Never stamp a customer-facing document with 1970. If timestamps are
+    # missing, use the current date so the PDF is readable; determinism still
+    # holds for normal records that carry timestamps.
+    return _fallback_date()
 
 
 def stamp(pdf, record: dict | None):

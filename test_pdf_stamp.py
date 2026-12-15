@@ -68,7 +68,9 @@ def test_a_row_with_no_timestamps_still_renders_deterministically():
     first = pdf_stamp.document_date({})
     second = pdf_stamp.document_date(None)
     assert first == second
-    assert first.year == 1970
+    # Must never fall back to the Unix epoch (shows as 1970 on customer docs).
+    assert first.year >= 2026
+    assert first.tzinfo is not None
 
 
 def test_day_text_is_the_date_that_gets_printed():

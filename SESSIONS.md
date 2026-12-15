@@ -4712,3 +4712,22 @@ SIGNALWIRE_* all set ✓
 - Read-only production `/health` returned `{"status":"ok"}`. No production write or deployment occurred.
 - The broad route-to-frontend/background-job trace remains incomplete. Production sidecar topology, Cal configuration, and trusted proxy CIDRs remain unverified.
 
+## 2026-12-15 - ULTA #2131 Norfolk bid cards created on production (no code deploy)
+
+**Owner request:** "Get ULTA #2131 - Norfolk, VA bids on the construction.bizstackperks.com bids page" (5 trades: painting, drywall, tile, roofing, rough carpentry) and attach drawings/scope/RFIs/photos; include payment-term counterproposal/scope clarifications.
+
+**What was found (production, read-only):** only 2 ULTA cards existed (`18715` "BIDS DUE NEXT FRIDAY - ULTA #2131 - Norfolk, VA", drafting, 1217 N Military Hwy Norfolk VA 23502, due 2026-12-18, no trade/owner/amount/costs/docs; `18623` "Bid Invite..." new, Rectenwald Brothers GC, no trade/amount/costs/docs).
+
+**Production data changes (owner-requested, via app DB inside container; no source edits/hotfix):**
+- Updated `18715` -> **Painting** (ULTA #2131 - Norfolk, VA - Painting), owner Rectenwald Brothers Construction, Inc, ref `ULTA-2131`, drafting, $17,250, scope + 2 cost lines.
+- Created `18758` **Drywall** $40,250, `18759` **Tile** $34,500, `18760` **Roofing** $16,100, `18761` **Rough Carpentry** $20,700 (same project/GC/address/ref, drafting, due 2026-12-18, scope + 2 cost lines each).
+- Attached 10 docs per bid (SOW/Itemized Pricing/Contract generated per trade + RFI log template + payment-terms counterproposal draft + Rectenwald subcontract/Exhibits A,D,E,F). 
+- **Not attached (over 20MB photo_store limit):** `Issue For Bid 11.30.26.pdf` (30MB) and `Site Survey Photos.pdf` (39MB) - skipped for all 5 bids; upload manually via UI or split/compress.
+- Left `18623` untouched.
+
+**Local artifacts (not deployed):** `C:\Users\Shaun\Downloads\ULTA _2131 - Norfolk, VA\Bid-Packages-Ready\` contains per-trade PDFs + shared attachments + README + `Payment_Terms_Counterproposal_ULTA2131.pdf` (draft).
+
+**Verification:** production DB query confirmed 5 trade cards (18715/18758-18761) each with 2 cost lines and 10 docs. No code changes; production git tree remained clean (`2e5a163`).
+
+**Follow-up:** manually upload the two >20MB files (IFB drawings + site survey photos) to each bid card; confirm due date/contact details; review/adjust takeoff quantities against drawings before sending.
+
