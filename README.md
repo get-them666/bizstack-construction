@@ -76,8 +76,8 @@ open http://localhost:8000/docs
 | Method | Route | Description |
 |--------|-------|-------------|
 | GET | `/instant-quote?brand=construction\|broom` | 3-step quote wizard |
-| GET | `/schedule` | Cal.com scheduling widget |
-| GET | `/deposit-instructions/{quote_id}` | Zelle/ACH payment page |
+| GET | `/schedule?quote_id=&access_token=` | Quote-scoped Cal.com scheduling widget |
+| GET | `/deposit-instructions/{quote_id}?access_token=` | Quote-scoped Zelle/ACH payment page |
 | GET | `/review` | 5-star review gate |
 | GET | `/areas/{city_slug}` | City landing pages |
 | GET | `/sitemap.xml` | Dynamic SEO sitemap |
@@ -86,13 +86,13 @@ open http://localhost:8000/docs
 ### API
 | Method | Route | Description |
 |--------|-------|-------------|
-| POST | `/api/quote/submit` | Create new quote |
-| POST | `/api/quote/{quote_id}/photos` | Upload photos |
-| POST | `/api/quote/{quote_id}/analyze` | Run AI vision analysis |
-| GET | `/api/quote/{quote_id}/detail` | Get full quote details |
-| POST | `/api/quotes/{quote_id}/accept` | Accept quote → deposit flow |
+| POST | `/api/quote/submit` | Create quote and return customer access token |
+| POST | `/api/quote/{quote_id}/photos` | Upload photos with `X-Quote-Access-Token` |
+| POST | `/api/quote/{quote_id}/analyze` | Run AI analysis with `X-Quote-Access-Token` |
+| GET | `/api/quote/{quote_id}/detail` | Admin-only full quote details (HTTP Basic) |
+| POST | `/api/quotes/{quote_id}/accept` | Accept quote with `X-Quote-Access-Token` |
 | POST | `/api/reviews/submit` | Submit review feedback |
-| GET | `/api/photo/{photo_id}` | Serve uploaded photo |
+| GET | `/api/photo/{photo_id}` | Admin-only photo access (HTTP Basic) |
 | POST | `/webhooks/cal` | Cal.com booking webhook |
 
 ### Admin
@@ -146,33 +146,22 @@ rsync -avz --exclude='.env*' --exclude='*.db' --exclude='uploads/' \
 cd /opt/bizstack/quote-engine
 docker compose -f docker-compose.quote-engine.yml up -d --build
 
-# 4. Verify
-curl http://localhost:8005/health
-# {"status":"ok","timestamp":"..."}
+# 4. Verify from inside the service network
+docker compose -f docker-compose.quote-engine.yml exec quote-engine python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health').status)"
+# HTTP 200
 ```
 
-### Nginx Configuration
+### Authentication and reverse proxy
 
-Add these location blocks to your existing nginx config to proxy the quote engine:
+Set `QUOTE_ENGINE_ADMIN_USERNAME`, `QUOTE_ENGINE_ADMIN_PASSWORD`, and a random
+`QUOTE_ACCESS_SECRET` (at least 32 bytes) in `quote-engine.env`. Customer quote
+tokens expire after 30 days. Cal.com webhooks require the configured signing
+secret; the booking note carries the signed quote reference so the webhook can
+link the booking to the right quote.
 
-```nginx
-# Quote Engine proxy (FastAPI on port 8005)
-location /instant-quote      { proxy_pass http://127.0.0.1:8005; }
-location /schedule            { proxy_pass http://127.0.0.1:8005; }
-location /deposit-instructions { proxy_pass http://127.0.0.1:8005; }
-location /review              { proxy_pass http://127.0.0.1:8005; }
-location /areas/              { proxy_pass http://127.0.0.1:8005; }
-location /api/quote           { proxy_pass http://127.0.0.1:8005; }
-location /api/quotes          { proxy_pass http://127.0.0.1:8005; }
-location /api/photo           { proxy_pass http://127.0.0.1:8005; }
-location /api/reviews         { proxy_pass http://127.0.0.1:8005; }
-location /webhooks/cal        { proxy_pass http://127.0.0.1:8005; }
-location /admin/quotes        { proxy_pass http://127.0.0.1:8005; }
-location /admin/pricing       { proxy_pass http://127.0.0.1:8005; }
-location /admin/marketing     { proxy_pass http://127.0.0.1:8005; }
-location /sitemap.xml         { proxy_pass http://127.0.0.1:8005; }
-location /robots.txt          { proxy_pass http://127.0.0.1:8005; }
-```
+The quote-engine container intentionally has no published host port. Configure
+the existing Caddy reverse proxy on `bizstack-net` to route the required paths
+to `quote-engine:8000`; do not publish the admin routes directly.
 
 Then: `nginx -t && systemctl reload nginx`
 

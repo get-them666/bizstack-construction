@@ -331,7 +331,8 @@ def verify_otp_code(conn, client_id: int, purpose: str, code: str) -> tuple[bool
             SELECT * FROM login_otps
              WHERE role = 'customer' AND actor_id = %s AND purpose = %s
                AND consumed = FALSE
-             ORDER BY id DESC LIMIT 1;
+             ORDER BY id DESC LIMIT 1
+             FOR UPDATE;
         """, (int(client_id), purpose))
         row = cur.fetchone()
         if not row:

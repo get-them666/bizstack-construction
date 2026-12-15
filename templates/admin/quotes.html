@@ -202,6 +202,16 @@
                 row.style.display = (brandMatch && statusMatch) ? '' : 'none';
             });
         }
+
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, char => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;',
+            })[char]);
+        }
         
         // View quote detail
         function viewQuote(quoteId) {
@@ -215,21 +225,21 @@
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                             <div>
                                 <h3 class="font-bold text-accent mb-2">Customer</h3>
-                                <p>${q.customer_name}</p>
-                                <p class="text-sm opacity-70">${q.customer_email}</p>
-                                <p class="text-sm opacity-70">${q.customer_phone}</p>
-                                <p class="text-sm mt-2">${q.property_address}</p>
-                                <p class="text-sm opacity-70">ZIP: ${q.zip_code}</p>
-                                <p class="text-sm opacity-70">${q.square_footage ? q.square_footage.toLocaleString() + ' sq ft' : ''}</p>
+                                <p>${escapeHtml(q.customer_name)}</p>
+                                <p class="text-sm opacity-70">${escapeHtml(q.customer_email)}</p>
+                                <p class="text-sm opacity-70">${escapeHtml(q.customer_phone)}</p>
+                                <p class="text-sm mt-2">${escapeHtml(q.property_address)}</p>
+                                <p class="text-sm opacity-70">ZIP: ${escapeHtml(q.zip_code)}</p>
+                                <p class="text-sm opacity-70">${q.square_footage ? escapeHtml(q.square_footage.toLocaleString()) + ' sq ft' : ''}</p>
                             </div>
                             <div>
                                 <h3 class="font-bold text-accent mb-2">Project</h3>
                                 <p>Quote #${q.id}</p>
-                                <p>Brand: ${q.brand}</p>
-                                ${q.project_type ? `<p>Type: ${q.project_type}</p>` : ''}
-                                ${q.finish_tier ? `<p>Tier: ${q.finish_tier}</p>` : ''}
-                                ${q.bedrooms ? `<p>${q.bedrooms} BR / ${q.bathrooms} BA</p>` : ''}
-                                ${q.final_price ? `<p class="text-lg font-bold mt-2">$${q.final_price.toFixed(2)}</p>` : ''}
+                                <p>Brand: ${escapeHtml(q.brand)}</p>
+                                ${q.project_type ? `<p>Type: ${escapeHtml(q.project_type)}</p>` : ''}
+                                ${q.finish_tier ? `<p>Tier: ${escapeHtml(q.finish_tier)}</p>` : ''}
+                                ${q.bedrooms ? `<p>${escapeHtml(q.bedrooms)} BR / ${escapeHtml(q.bathrooms)} BA</p>` : ''}
+                                ${q.final_price ? `<p class="text-lg font-bold mt-2">$${escapeHtml(q.final_price.toFixed(2))}</p>` : ''}
                             </div>
                         </div>
                     `;
@@ -239,7 +249,7 @@
                         html += `<h3 class="font-bold text-accent mt-6 mb-2">Photos (${data.photos.length})</h3>`;
                         html += `<div class="grid grid-cols-3 gap-2">`;
                         for (const photo of data.photos) {
-                            html += `<img src="/api/photo/${photo.id}" class="rounded border border-gray-600 w-full h-32 object-cover" alt="${photo.filename}">`;
+                            html += `<img src="/api/photo/${photo.id}" class="rounded border border-gray-600 w-full h-32 object-cover" alt="${escapeHtml(photo.filename)}">`;
                         }
                         html += `</div>`;
                     }
@@ -249,13 +259,13 @@
                         const va = data.vision_analysis;
                         html += `
                             <h3 class="font-bold text-accent mt-6 mb-2">AI Analysis (${((va.confidence_score || 0) * 100).toFixed(0)}% confidence)</h3>
-                            <pre class="bg-gray-800 p-4 rounded text-xs overflow-x-auto">${JSON.stringify(va.extracted_data, null, 2)}</pre>
+                            <pre class="bg-gray-800 p-4 rounded text-xs overflow-x-auto">${escapeHtml(JSON.stringify(va.extracted_data, null, 2))}</pre>
                         `;
                         
                         if (va.red_flags && va.red_flags.length > 0) {
                             html += `<div class="mt-2 bg-red-900/20 border border-red-500 rounded p-3">`;
                             html += `<strong class="text-red-400">Red Flags:</strong> `;
-                            html += va.red_flags.join(', ');
+                            html += escapeHtml(va.red_flags.join(', '));
                             html += `</div>`;
                         }
                     }
@@ -263,7 +273,7 @@
                     document.getElementById('quote-modal-content').innerHTML = html;
                 })
                 .catch(err => {
-                    document.getElementById('quote-modal-content').innerHTML = `<p class="text-red-400">Error loading quote: ${err.message}</p>`;
+                    document.getElementById('quote-modal-content').innerHTML = `<p class="text-red-400">Error loading quote: ${escapeHtml(err.message)}</p>`;
                 });
         }
         

@@ -24,6 +24,7 @@ refuses a markup of zero because that would publish it.
 """
 from __future__ import annotations
 
+import math
 import os
 import random
 from datetime import date
@@ -145,6 +146,29 @@ def price_list(items: list[dict], order_markup: float | None = None) -> dict:
     items: [{item_number, description, uom, qty}]
     Prices come from the public catalogue only.
     """
+    if not isinstance(items, list):
+        raise ValueError("items must be a JSON array")
+    if len(items) > 300:
+        raise ValueError("send a list of at most 300 items")
+
+    clean_items = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("each item must be an object")
+        try:
+            quantity = float(item.get("qty") or 1)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("item quantity must be a whole number from 1 to 10000") from exc
+        if not math.isfinite(quantity) or not quantity.is_integer() or not 1 <= quantity <= 10000:
+            raise ValueError("item quantity must be a whole number from 1 to 10000")
+        clean_items.append({
+            "item_number": str(item.get("item_number") or "").strip()[:80],
+            "description": str(item.get("description") or "")[:300],
+            "uom": str(item.get("uom") or "each")[:40],
+            "qty": int(quantity),
+        })
+    items = clean_items
+
     from contextlib import closing
     import psycopg
     from psycopg.rows import dict_row

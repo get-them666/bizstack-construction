@@ -208,7 +208,7 @@ def slots(days_ahead: int = BOOKING_DAYS_AHEAD, now: _dt.datetime | None = None)
         if day.weekday() < 5:
             for key, start_h, end_h, label in WINDOWS:
                 start = _dt.datetime(day.year, day.month, day.day, start_h, tzinfo=LOCAL_TZ)
-                out.append({"date": day.isoformat(), "day_label": day.strftime("%a %b %-d"),
+                out.append({"date": day.isoformat(), "day_label": f"{day.strftime('%a %b')} {day.day}",
                             "window": key, "label": label, "iso": start.isoformat(),
                             "end_iso": start.replace(hour=end_h).isoformat()})
         day += _dt.timedelta(days=1)
@@ -233,8 +233,9 @@ def parse_slot(iso: str) -> _dt.datetime | None:
 
 def window_label(dt: _dt.datetime) -> str:
     local = dt.astimezone(LOCAL_TZ)
-    label = next((w[3] for w in WINDOWS if w[1] == local.hour), local.strftime("%-I %p"))
-    return f"{local.strftime('%A, %B %-d')} · {label}"
+    label = next((w[3] for w in WINDOWS if w[1] == local.hour),
+                 local.strftime("%I %p").lstrip("0"))
+    return f"{local.strftime('%A, %B')} {local.day} · {label}"
 
 
 # --- messages --------------------------------------------------------------------

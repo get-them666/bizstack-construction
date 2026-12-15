@@ -1411,3 +1411,19 @@ over `status='new'` and capped at 150 address-without-ZIP rows.
 Production is the DigitalOcean droplet `bizstack-prod` (159.203.175.39,
 NYC3, 4 GB, $24/mo), running Construction, Broom Service/Hosts, two Postgres
 containers and Caddy. There is no other deployment.
+
+## 2026-12-15: public materials and estimate flow
+
+- `material_picker.price_list()` is a public-input boundary: it accepts at most
+  300 object items, with finite integer quantities from 1 to 10,000 and bounded
+  item text. Route handlers return 400 for malformed lists rather than silently
+  dropping entries.
+- `/api/materials-picker/quote` can spend the shared RentCast lookup budget.
+  It applies a short per-client throttle before address lookup and skips lookup
+  when no project type will use the property result. Verify the trusted-proxy
+  chain before relying on forwarded headers as client identity.
+- `/api/vision/quote` reads at most its configured upload limit plus one byte;
+  its cache key includes both the image fingerprint and square footage.
+- Property lookup failures must not log the submitted address or raw provider
+  error detail. A public lead form must surface primary-write failures instead
+  of returning success and clearing the customer's selection.

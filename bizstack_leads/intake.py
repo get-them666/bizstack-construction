@@ -23,6 +23,14 @@ import re
 
 from . import lifecycle, store
 
+_INTAKE_EXTRA_FIELDS = frozenset({
+    "budget", "timeline", "goal", "coupon_code", "discount_amount",
+    "funding_needed", "funding_amount_cents", "funding_use",
+    "notes", "estimate_low_cents", "estimate_high_cents", "estimate_json",
+    "referral_code", "partner_id", "campaign", "listing_url",
+    "analysis_json", "sqft", "rental_intent", "created_at",
+})
+
 
 def normalise_phone(value) -> str:
     value = (value or "").strip()
@@ -142,7 +150,10 @@ def intake_lead(db, *, company, source, name="", phone="", email="", address="",
         "status": lifecycle.to_stage(status) if status else lifecycle.NEW,
     }
     if extra:
-        fields.update(extra)
+        fields.update({
+            key: value for key, value in extra.items()
+            if key in _INTAKE_EXTRA_FIELDS
+        })
 
     lead_id = store.insert_lead(db, fields)
     lead_data = {

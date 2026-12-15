@@ -166,6 +166,11 @@ def db():
     return FakeDB(leads=[LEAD])
 
 
+@pytest.fixture(autouse=True)
+def inbound_webhook_secret(monkeypatch):
+    monkeypatch.setenv("INBOUND_WEBHOOK_SECRET", "test-secret")
+
+
 @pytest.fixture
 def gates(monkeypatch, db):
     """All the campaign gates on, plus a carrier that accepts the call."""
@@ -236,6 +241,7 @@ def test_places_one_call_and_records_it_like_the_campaign(client, db, gates):
     url = gates[0]["swml_url"]
     assert url.startswith("https://construction.example.test/comms/outbound-voice.swml?")
     assert "lead_id=42" in url
+    assert "secret=test-secret" in url
 
     assert len(db.bot_calls) == 1
     assert db.bot_calls[0]["call_sid"] == "CA_test_123"
@@ -417,7 +423,7 @@ def test_transcript_stop_detection_reads_only_the_caller():
     ]) is True
 
 
-def test_post_prompt_suppresses_a_spoken_stop(monkeypatch, db):
+def test_post_prompt_suppresses_a_spoken_stop(monkeypatch, db, capsys):
     db.bot_calls.append({
         "call_sid": "CA_stop", "lead_id": 42, "direction": "outbound",
         "status": "in_progress", "turns": 2,
@@ -432,7 +438,7 @@ def test_post_prompt_suppresses_a_spoken_stop(monkeypatch, db):
     monkeypatch.setattr(main.suppression, "honor_opt_out", fake_honor)
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
-        response = TestClient(main.app).post("/api/voice/debug", json={
+        response = TestClient(main.app).post("/api/voice/debug?secret=test-secret", json={
             "call_id": "CA_stop",
             "direction": "outbound",
             "to": "+17575550142",
@@ -449,6 +455,9 @@ def test_post_prompt_suppresses_a_spoken_stop(monkeypatch, db):
     assert captured["phone"] == "+17575550142"
     assert "stop" in captured["reason"].lower()
     assert db.bot_calls[0]["status"] == "opted_out"
+    logs = capsys.readouterr().out
+    assert "+17575550142" not in logs
+    assert "please take me off your list" not in logs
 
 
 def test_post_prompt_uses_the_lead_phone_on_the_real_payload_shape(monkeypatch, db):
@@ -468,7 +477,7 @@ def test_post_prompt_uses_the_lead_phone_on_the_real_payload_shape(monkeypatch, 
     monkeypatch.setattr(main.suppression, "honor_opt_out", fake_honor)
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
-        response = TestClient(main.app).post("/api/voice/debug", json={
+        response = TestClient(main.app).post("/api/voice/debug?secret=test-secret", json={
             "action": "post_conversation",
             "conversation_type": "voice",
             "call_id": "CA_real",
@@ -487,7 +496,7 @@ def test_post_prompt_does_not_suppress_a_plan_to_visit(monkeypatch, db):
         "a scheduling sentence is not an opt-out"))
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
-        response = TestClient(main.app).post("/api/voice/debug", json={
+        response = TestClient(main.app).post("/api/voice/debug?secret=test-secret", json={
             "call_id": "CA_visit",
             "direction": "outbound",
             "to": "+17575550142",
@@ -514,7 +523,7 @@ def test_outbound_post_prompt_logs_as_outbound_with_the_lead_number(db, monkeypa
     })
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
-        response = TestClient(main.app).post("/api/voice/debug", json={
+        response = TestClient(main.app).post("/api/voice/debug?secret=test-secret", json={
             "action": "post_conversation",
             "call_id": "CA_out",
             "caller_id_number": "+17578469275",
@@ -551,7 +560,7 @@ def test_bid_follow_up_log_names_the_dialled_number(db, monkeypatch):
     })
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
-        TestClient(main.app).post("/api/voice/debug", json={
+        TestClient(main.app).post("/api/voice/debug?secret=test-secret", json={
             "call_id": "CA_bid",
             "caller_id_number": "+17578469275",
             "global_data": {"destination_number": "+19542280518"},
@@ -571,7 +580,7 @@ def test_inbound_post_prompt_stays_inbound(db, monkeypatch):
     monkeypatch.setattr(main.signalwire, "from_number", "+17578469275")
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
-        TestClient(main.app).post("/api/voice/debug", json={
+        TestClient(main.app).post("/api/voice/debug?secret=test-secret", json={
             "call_id": "CA_in",
             "caller_id_number": "+17575550199",
             "call_log": [{"role": "user", "content": "I need a quote for a roof."}],
@@ -769,7 +778,8 @@ def test_outbound_swml_keeps_the_greeting_and_legal_disclosure(db):
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
         response = TestClient(main.app).get(
-            "/comms/outbound-voice.swml", params={"to": "+17575550142"})
+            "/comms/outbound-voice.swml",
+            params={"to": "+17575550142", "secret": "test-secret"})
     finally:
         main.app.dependency_overrides.pop(main.get_db, None)
 
@@ -799,7 +809,8 @@ def test_outbound_swml_detects_machines_before_the_agent_speaks(db, monkeypatch)
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
         response = TestClient(main.app).get(
-            "/comms/outbound-voice.swml", params={"to": "+17575550142"})
+            "/comms/outbound-voice.swml",
+            params={"to": "+17575550142", "secret": "test-secret"})
     finally:
         main.app.dependency_overrides.pop(main.get_db, None)
 
@@ -828,7 +839,8 @@ def test_inbound_swml_does_not_probe_for_a_machine(db):
     """
     main.app.dependency_overrides[main.get_db] = lambda: db
     try:
-        response = TestClient(main.app).get("/voice.swml")
+        response = TestClient(main.app).get(
+            "/voice.swml", params={"secret": "test-secret"})
     finally:
         main.app.dependency_overrides.pop(main.get_db, None)
     assert response.status_code == 200
@@ -837,12 +849,52 @@ def test_inbound_swml_does_not_probe_for_a_machine(db):
     assert "detect_machine" not in steps
 
 
+def test_inbound_swml_requires_the_shared_webhook_secret(anonymous_client):
+    response = anonymous_client.get("/voice.swml")
+    assert response.status_code == 403
+
+
+def test_carrier_webhooks_authenticate_before_opening_a_database(monkeypatch):
+    monkeypatch.setenv("INBOUND_WEBHOOK_SECRET", "test-secret")
+
+    def database_must_not_be_requested():
+        raise AssertionError("an unauthenticated callback must not open the database")
+
+    previous = main.app.dependency_overrides.get(main.get_db)
+    main.app.dependency_overrides[main.get_db] = database_must_not_be_requested
+    try:
+        client = TestClient(main.app, raise_server_exceptions=True)
+        requests = [
+            ("get", "/voice.swml", 403),
+            ("get", "/comms/outbound-voice.swml", 403),
+            ("post", "/comms/voice-webhook", 403),
+            ("post", "/comms/voice-action", 403),
+            ("post", "/comms/voice-transcribe", 403),
+            ("post", "/comms/outbound-voice-webhook", 403),
+            ("post", "/comms/outbound-voice-action", 403),
+            ("post", "/comms/outbound-voice-transcribe", 403),
+            ("post", "/comms/sms-webhook", 403),
+            ("post", "/api/voice/debug", 403),
+            ("post", "/api/voice/tool", 403),
+            ("post", "/api/voice/vapi-events", 401),
+        ]
+        for method, path, expected_status in requests:
+            response = getattr(client, method)(path)
+            assert response.status_code == expected_status, path
+    finally:
+        if previous is None:
+            main.app.dependency_overrides.pop(main.get_db, None)
+        else:
+            main.app.dependency_overrides[main.get_db] = previous
+
+
 def test_outbound_amd_kill_switch_parses_the_env_strictly(db, monkeypatch):
     def kinds():
         main.app.dependency_overrides[main.get_db] = lambda: db
         try:
             doc = TestClient(main.app).get(
-                "/comms/outbound-voice.swml", params={"to": "+17575550142"}).json()
+                "/comms/outbound-voice.swml",
+                params={"to": "+17575550142", "secret": "test-secret"}).json()
         finally:
             main.app.dependency_overrides.pop(main.get_db, None)
         return [list(step)[0] for step in doc["sections"]["main"]]
@@ -854,10 +906,17 @@ def test_outbound_amd_kill_switch_parses_the_env_strictly(db, monkeypatch):
     assert kinds() == ["answer", "ai"]
 
 
+def test_outbound_swml_requires_the_shared_webhook_secret(db, anonymous_client):
+    response = anonymous_client.get(
+        "/comms/outbound-voice.swml", params={"to": "+17575550142"})
+    assert response.status_code == 403
+
+
 def test_swml_callbacks_are_absolute_https_even_without_app_base(monkeypatch):
     monkeypatch.delenv("APP_BASE_URL", raising=False)
     monkeypatch.setenv("COMPANY_DOMAIN", "construction.example.test")
     ai = main._build_voice_swml("prompt")["sections"]["main"][1]["ai"]
-    assert ai["post_prompt_url"] == "https://construction.example.test/api/voice/debug"
+    assert ai["post_prompt_url"] == \
+        "https://construction.example.test/api/voice/debug?secret=test-secret"
     assert ai["SWAIG"]["defaults"]["web_hook_url"] == \
-        "https://construction.example.test/api/voice/tool"
+        "https://construction.example.test/api/voice/tool?secret=test-secret"

@@ -20,6 +20,8 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg.rows import dict_row
 
+from services.webhook_auth import add_inbound_webhook_secret
+
 CALL_TZ = ZoneInfo("America/New_York")
 CALL_START_HOUR = 8   # a promised "we'll call you in the morning" is 8, not 9
 CALL_END_HOUR = 19
@@ -164,9 +166,11 @@ def run_due(conn) -> dict:
             summary["skipped"].append("SignalWire not configured")
             continue
 
-        swml_url = (f"{_app_base()}/comms/outbound-voice.swml"
-                    f"?to={urllib.parse.quote(to)}&lead_id={row['lead_id']}")
         try:
+            swml_url = add_inbound_webhook_secret(
+                f"{_app_base()}/comms/outbound-voice.swml?"
+                f"{urllib.parse.urlencode({'to': to, 'lead_id': row['lead_id']})}"
+            )
             sid = signalwire.create_ai_outbound_call(to, swml_url)
         except Exception as exc:  # noqa: BLE001 - record and move on
             _finish(conn, row["id"], "error", str(exc)[:300])

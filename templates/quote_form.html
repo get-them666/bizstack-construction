@@ -222,19 +222,19 @@
                         <label class="block text-sm font-medium mb-2">Add-Ons</label>
                         <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
                             <label class="flex items-center space-x-2">
-                                <input type="checkbox" name="add_on" value="inside_oven" class="rounded">
+                                <input type="checkbox" name="add_ons" value="inside_oven" class="rounded">
                                 <span>Inside Oven (+$35)</span>
                             </label>
                             <label class="flex items-center space-x-2">
-                                <input type="checkbox" name="add_on" value="inside_fridge" class="rounded">
+                                <input type="checkbox" name="add_ons" value="inside_fridge" class="rounded">
                                 <span>Inside Fridge (+$30)</span>
                             </label>
                             <label class="flex items-center space-x-2">
-                                <input type="checkbox" name="add_on" value="inside_microwave" class="rounded">
+                                <input type="checkbox" name="add_ons" value="inside_microwave" class="rounded">
                                 <span>Inside Microwave (+$20)</span>
                             </label>
                             <label class="flex items-center space-x-2">
-                                <input type="checkbox" name="add_on" value="interior_windows" class="rounded">
+                                <input type="checkbox" name="add_ons" value="interior_windows" class="rounded">
                                 <span>Interior Windows (+$50)</span>
                             </label>
                         </div>
@@ -318,6 +318,7 @@
     <script>
         // Global state
         let currentQuoteId = null;
+        let currentQuoteAccessToken = null;
         let uppy = null;
         
         // Step navigation
@@ -347,6 +348,7 @@
                     const response = JSON.parse(evt.detail.xhr.response);
                     if (response.success) {
                         currentQuoteId = response.quote_id;
+                        currentQuoteAccessToken = response.access_token;
                         goToStep(2);
                         initUppy();
                     }
@@ -381,6 +383,7 @@
                 formData: true,
                 fieldName: 'photos',
                 limit: 5,
+                headers: {'X-Quote-Access-Token': currentQuoteAccessToken},
             });
             
             uppy.on('upload-success', (file, response) => {
@@ -408,7 +411,10 @@
             try {
                 const response = await fetch(`/api/quote/${currentQuoteId}/analyze`, {
                     method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Quote-Access-Token': currentQuoteAccessToken,
+                    },
                 });
                 
                 const data = await response.json();
@@ -511,7 +517,7 @@
             
             if (pricing.quote_type === 'instant_guaranteed' || pricing.quote_type === 'conditional_fixed') {
                 html += `
-                    <a href="/schedule?quote_id=${pricing.quote_id}" 
+                    <a href="/schedule?quote_id=${pricing.quote_id}&access_token=${encodeURIComponent(currentQuoteAccessToken)}"
                        class="block text-center bg-accent hover:opacity-90 text-white font-bold py-3 px-6 rounded-lg transition">
                         📅 Lock In Slot & View Deposit Instructions
                     </a>
@@ -520,7 +526,7 @@
             
             if (pricing.requires_walkthrough || pricing.quote_type === 'estimate_only') {
                 html += `
-                    <a href="/schedule?quote_id=${pricing.quote_id}&type=walkthrough" 
+                    <a href="/schedule?quote_id=${pricing.quote_id}&type=walkthrough&access_token=${encodeURIComponent(currentQuoteAccessToken)}"
                        class="block text-center bg-gray-600 hover:bg-gray-700 text-white font-bold py-3 px-6 rounded-lg transition">
                         🏠 Schedule Free On-Site Walkthrough First
                     </a>

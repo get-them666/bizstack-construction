@@ -87,10 +87,12 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 import uuid
 from datetime import datetime
 
 import suppression
+from services.webhook_auth import add_inbound_webhook_secret
 
 # A lead is worth dialling when there is a real number, the job is still open,
 # and nobody has already put this lead in the voice log.
@@ -650,7 +652,11 @@ def run(db, limit=None, apply: bool = False, include_permits: bool = False,
                 report["skipped"].append({
                     **label, "reason": "already dialled by another worker"})
                 continue
-            sid = _dial(wire, to, lead_id, base)
+            try:
+                sid = _dial(wire, to, lead_id, base)
+            except RuntimeError as exc:
+                report["skipped"].append({**label, "reason": str(exc)})
+                continue
             if not sid:
                 # Nothing is written and the claim is released: a carrier
                 # rejection is not a call, so the lead stays eligible and the
@@ -695,7 +701,10 @@ def run(db, limit=None, apply: bool = False, include_permits: bool = False,
 
 
 def _dial(wire, to: str, lead_id: int, base: str) -> str:
-    swml_url = f"{base}/comms/outbound-voice.swml?to={to}&lead_id={int(lead_id)}"
+    swml_url = add_inbound_webhook_secret(
+        f"{base}/comms/outbound-voice.swml?"
+        f"{urllib.parse.urlencode({'to': to, 'lead_id': int(lead_id)})}"
+    )
     try:
         return wire.create_ai_outbound_call(to, swml_url) or ""
     except Exception as exc:

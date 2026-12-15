@@ -71,7 +71,8 @@ def test_payment_lines_can_still_render_ach_on_a_non_email_surface(monkeypatch):
     assert all("invoice 1042" in line for line in lines)
 
 
-def test_link_round_trips_and_rejects_other_token_types():
+def test_link_round_trips_and_rejects_other_token_types(monkeypatch):
+    monkeypatch.setenv("SESSION_COOKIE_SECRET", "test-session-secret")
     token = di.link(42)
     assert token.startswith("/pay/deposit/")
     assert di.lead_from_token(token.rsplit("/", 1)[-1]) == 42
@@ -79,6 +80,7 @@ def test_link_round_trips_and_rejects_other_token_types():
     assert di.reference(42) == "DEP-00042"
 
 
-def test_an_expired_link_does_not_resolve():
+def test_an_expired_link_does_not_resolve(monkeypatch):
+    monkeypatch.setenv("SESSION_COOKIE_SECRET", "test-session-secret")
     token = di.link(7, days=-1)
     assert di.lead_from_token(token.rsplit("/", 1)[-1]) is None

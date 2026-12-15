@@ -28,6 +28,12 @@ import outbound_campaign as oc
 import signalwire_service
 import suppression
 
+
+@pytest.fixture(autouse=True)
+def inbound_webhook_secret(monkeypatch):
+    monkeypatch.setenv("INBOUND_WEBHOOK_SECRET", "test-secret")
+
+
 PHONE = "757-908-7121"
 E164 = "+17579087121"
 
@@ -341,6 +347,7 @@ def test_apply_without_the_enable_flag_refuses_before_signalwire(monkeypatch):
 # --------------------------------------------------------------------------
 
 def test_apply_dials_inside_the_window_and_records_bot_calls_and_comms_logs(monkeypatch):
+    monkeypatch.setenv("INBOUND_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("OUTBOUND_CAMPAIGN_ENABLED", "1")
     monkeypatch.setattr(oc, "in_call_window", lambda now=None: (True, ""))
     monkeypatch.setattr(oc, "_claim", lambda *a, **k: True)
@@ -366,6 +373,7 @@ def test_apply_dials_inside_the_window_and_records_bot_calls_and_comms_logs(monk
     assert call["to"] == E164
     assert "/comms/outbound-voice.swml" in call["swml_url"]
     assert "lead_id=11" in call["swml_url"]
+    assert "secret=test-secret" in call["swml_url"]
 
     # bot_calls: one row, keyed by the carrier sid.
     bot_inserts = [(sql, params) for sql, params in db.executed

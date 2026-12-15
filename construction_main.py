@@ -23,10 +23,12 @@ import re
 import uuid
 import hmac
 import hashlib
+import ipaddress
 import secrets
 import threading
 import time
 import urllib.parse
+from functools import lru_cache
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from datetime import datetime, date, timedelta, timezone
@@ -102,6 +104,11 @@ import bid_outcome_detect
 import bid_followup
 import tour_share
 from signalwire_service import SignalWireService, e164 as _e164_number
+from services.webhook_auth import (
+    add_inbound_webhook_secret,
+    verify_svix_signature,
+    verify_timestamped_hmac_sha256_signature,
+)
 import vapi_service
 import zoho_sync
 import zoho_books_sync
@@ -151,7 +158,7 @@ import suppression
 import transport_health
 logger = logging.getLogger("construction")
 
-db_url = os.getenv("DATABASE_URL", "postgresql://shaun:secret@localhost:5432/buildstack")
+db_url = (os.getenv("DATABASE_URL") or "").strip()
 templates = Jinja2Templates(directory="templates/construction")
 
 # Jinja2 filter to convert UTC timestamps to Eastern Time with clean formatting
@@ -187,7 +194,11 @@ def format_eastern(dt, fmt="%b %-d, %Y • %-I:%M %p EST"):
         dt_eastern = dt.astimezone(eastern)
         
         # Format with clean human-readable format
-        return dt_eastern.strftime(fmt)
+        portable_fmt = fmt.replace("%-d", "{day}").replace("%-I", "{hour}")
+        return dt_eastern.strftime(portable_fmt).format(
+            day=dt_eastern.day,
+            hour=dt_eastern.strftime("%I").lstrip("0"),
+        )
     except Exception as e:
         # Fallback: return as-is if conversion fails
         return str(dt) if dt else ""
@@ -454,7 +465,10 @@ def _owner_quote_alert(
     """
     result = {"email": 0, "email_sent": 0, "sms": False, "error": ""}
     when = (created_at or datetime.now(timezone.utc)).astimezone(APP_TZ)
-    when_label = when.strftime("%b %d, %Y %-I:%M %p %Z")
+    when_label = (
+        f"{when.strftime('%b %d, %Y')} "
+        f"{when.strftime('%I:%M %p %Z').lstrip('0')}"
+    )
     owner_targets = [
         t.strip() for t in (
             os.getenv("NOTIFY_EMAIL") or os.getenv("ADMIN_EMAIL")
@@ -664,7 +678,7 @@ def _notification_health_check():
     print(f"[transport-health] SIGNALWIRE_PROJECT_ID set: {bool(os.getenv('SIGNALWIRE_PROJECT_ID'))}", flush=True)
     print(f"[transport-health] SIGNALWIRE_API_TOKEN set: {bool(os.getenv('SIGNALWIRE_API_TOKEN'))}", flush=True)
     print(f"[transport-health] OWNER_MOBILE set: {bool((os.getenv('OWNER_MOBILE','') or '').strip())}", flush=True)
-    print(f"[transport-health] NOTIFY_EMAIL: {(os.getenv('NOTIFY_EMAIL','') or '').strip() or '(not set)'}", flush=True)
+    print(f"[transport-health] NOTIFY_EMAIL configured: {bool((os.getenv('NOTIFY_EMAIL','') or '').strip())}", flush=True)
 
     # Retry any failed emails from the queue
     try:
@@ -704,6 +718,13 @@ def _notification_health_check():
 
 @asynccontextmanager
 async def lifecycle(app: FastAPI):
+    if not db_url:
+        raise RuntimeError("DATABASE_URL is not configured")
+    if not auth_service.secret_configured():
+        raise RuntimeError(
+            "SESSION_COOKIE_SECRET, APP_SECRET, or SECRET_KEY is not configured")
+    if not (os.getenv("ADMIN_PASSWORD") or "").strip():
+        raise RuntimeError("ADMIN_PASSWORD is not configured")
     print("📡 Initing cloud-native table migration layer check...")
     # Warm the pool before the startup DDL block and the background threads, so
     # the first real request isn't the one paying to build a connection.
@@ -1199,11 +1220,13 @@ async def lifecycle(app: FastAPI):
             admin_email = (os.getenv("ADMIN_EMAIL") or "hello@bizstackperks.com").strip()
             existing_owner = portal_service.client_by_email(conn, admin_email)
             if not existing_owner:
-                admin_pw = os.getenv("ADMIN_PASSWORD", "password123")
+                admin_pw = (os.getenv("ADMIN_PASSWORD") or "").strip()
+                if not admin_pw:
+                    raise RuntimeError("ADMIN_PASSWORD is not configured")
                 portal_service.create_client(conn, admin_email, "Owner", admin_pw)
-                print(f"👤 Client portal account created for {admin_email}")
+                print("👤 Client portal account created for configured owner")
             else:
-                print(f"👤 Client portal account already exists for {admin_email}")
+                print("👤 Client portal account already exists for configured owner")
     except Exception as e:
         print(f"⚠️ Client portal owner account setup skipped: {e}")
 
@@ -1610,6 +1633,8 @@ def close_db_pool():
 
 
 def get_db():
+    if not db_url:
+        raise RuntimeError("DATABASE_URL is not configured")
     pool = _db_pool()
     if pool is not None:
         # getconn blocks up to DB_POOL_TIMEOUT, then raises PoolTimeout. Fall
@@ -1652,15 +1677,13 @@ def require_admin(request: Request) -> None:
 
 
 def _verify_inbound_webhook(request: Request) -> None:
-    """If INBOUND_WEBHOOK_SECRET is set, every inbound carrier webhook
-    (/comms/sms-webhook, /comms/voice-webhook, /comms/outbound-voice-webhook)
-    must carry that secret in X-Inbound-Secret. Without the env var the check
-    is a no-op (back-compat while the secret is being rolled out). Use this to
-    stop anyone on the internet from minting fake inbound SMS/voice that the
-    bot replies to at our expense."""
+    """Require a configured secret on inbound carrier webhook requests."""
     secret = os.getenv("INBOUND_WEBHOOK_SECRET", "").strip()
     if not secret:
-        return
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Inbound webhook authentication is not configured",
+        )
     provided = (request.headers.get("X-Inbound-Secret") or "").strip()
     # SignalWire's LaML webhook configuration has no custom-header field, so
     # the same secret can be carried in the URL (SmsUrl/voice_url ?secret=...).
@@ -1670,6 +1693,10 @@ def _verify_inbound_webhook(request: Request) -> None:
     if not hmac.compare_digest(provided, secret):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Inbound webhook secret missing or invalid")
+
+
+def _inbound_callback_url(path: str) -> str:
+    return add_inbound_webhook_secret(path)
 
 
 # --- Auth0 login bridge ------------------------------------------------------
@@ -2015,13 +2042,58 @@ def is_admin_email(email: str) -> bool:
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for") or ""
-    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
-    return ip[:64]
+    client = request.client
+    peer = client.host if client else ""
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer[:64]
+
+    trusted_proxies = _trusted_proxy_networks()
+    if not any(
+        network.version == peer_ip.version and peer_ip in network
+        for network in trusted_proxies
+    ):
+        return str(peer_ip)[:64]
+
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if not forwarded:
+        return str(peer_ip)[:64]
+    try:
+        chain = [ipaddress.ip_address(value.strip()) for value in forwarded.split(",")]
+    except ValueError:
+        return str(peer_ip)[:64]
+    chain.append(peer_ip)
+
+    for candidate in reversed(chain):
+        if any(
+            network.version == candidate.version and candidate in network
+            for network in trusted_proxies
+        ):
+            continue
+        return str(candidate)[:64]
+    return str(chain[0])[:64]
+
+
+@lru_cache(maxsize=1)
+def _trusted_proxy_networks():
+    configured = os.getenv("TRUSTED_PROXY_CIDRS", "").strip()
+    if not configured:
+        return ()
+    try:
+        return tuple(
+            ipaddress.ip_network(value.strip(), strict=False)
+            for value in configured.split(",")
+            if value.strip()
+        )
+    except ValueError:
+        logger.error("Invalid TRUSTED_PROXY_CIDRS; forwarded client IPs are ignored")
+        return ()
 
 
 def _secure_cookies() -> bool:
-    return os.getenv("COOKIE_SECURE", "false").lower() == "true"
+    return (os.getenv("COOKIE_SECURE", "true").strip().lower()
+            not in ("0", "false", "no", "off"))
 
 
 def _login_redirect(role: str) -> str:
@@ -2084,8 +2156,8 @@ def _resolve_credentials(db, identifier: str, secret: str):
     ident = (identifier or "").strip()
     secret = (secret or "").strip()
     admin_email = os.getenv("ADMIN_EMAIL", "hello@bizstackperks.com")
-    admin_password = os.getenv("ADMIN_PASSWORD", "password123")
-    if is_admin_email(ident) and secret == admin_password:
+    admin_password = (os.getenv("ADMIN_PASSWORD") or "").strip()
+    if admin_password and is_admin_email(ident) and hmac.compare_digest(secret, admin_password):
         return {
             "role": "admin", "id": 0,
             "email": (os.getenv("ADMIN_OTP_EMAIL") or admin_email),
@@ -2122,9 +2194,7 @@ def _smtp_cfg() -> dict:
 async def _deliver_otp(email: str, code: str, actor: dict):
     cfg = _smtp_cfg()
     if not cfg["from"]:
-        # No code is ever sent silently. If the transport is down the owner has
-        # to be able to find the code, so it goes to the server log as well.
-        print(f"[OTP] Email not configured — code for {email}: {code}", flush=True)
+        print("[OTP] email delivery is not configured", flush=True)
         return False, "Email delivery is not configured yet."
     body = (
         f"Hi {actor.get('name') or 'there'},\n\n"
@@ -2146,21 +2216,22 @@ async def _deliver_otp(email: str, code: str, actor: dict):
             body,
         )
         if not delivered:
-            print(f"[OTP] DELIVERY FAILED for {email} — code={code}", flush=True)
-            return False, ("We could not send the code (email delivery is failing). "
-                           "The code was written to the server log.")
+            print("[OTP] email delivery failed", flush=True)
+            return False, "We could not send the code. Contact the office."
         return True, ""
     except Exception as e:
-        print(f"[OTP] DELIVERY ERROR for {email} — code={code} — {e}", flush=True)
-        return False, f"Could not send email: {e}"
+        print(f"[OTP] email delivery error ({type(e).__name__})", flush=True)
+        return False, "Could not send the code. Contact the office."
 
 
 def _finish_login(actor: dict, request: Request | None = None) -> RedirectResponse:
     token = auth_service.issue_session(actor["role"], actor.get("id"), actor.get("email"), actor.get("name"))
     resp = RedirectResponse(url=_login_redirect(actor["role"]), status_code=status.HTTP_303_SEE_OTHER)
     resp.set_cookie(key=auth_service.SESSION_COOKIE, value=token, httponly=True, samesite="lax", secure=_secure_cookies())
-    resp.set_cookie(key="user_email", value=actor.get("email") or "", httponly=True, samesite="lax")
-    resp.set_cookie(key="user_name", value=actor.get("name") or "", httponly=True, samesite="lax")
+    resp.set_cookie(key="user_email", value=actor.get("email") or "", httponly=True,
+                    samesite="lax", secure=_secure_cookies())
+    resp.set_cookie(key="user_name", value=actor.get("name") or "", httponly=True,
+                    samesite="lax", secure=_secure_cookies())
     resp.delete_cookie(auth_service.OTP_COOKIE)
     return resp
 
@@ -2481,7 +2552,10 @@ f"The mail transport did not accept the message. This usually means the "
         if not signalwire.is_configured():
             return {"ok": False, "error": "The phone line is not configured (SignalWire credentials missing)."}
         base = _absolute_app_base()
-        swml_url = f"{base}/comms/outbound-voice.swml?to={urllib.parse.quote(e164)}"
+        swml_url = add_inbound_webhook_secret(
+            f"{base}/comms/outbound-voice.swml?"
+            f"{urllib.parse.urlencode({'to': e164})}"
+        )
         try:
             sid = signalwire.create_ai_outbound_call(e164, swml_url)
         except Exception as e:
@@ -3312,7 +3386,7 @@ def _copilot_conversation_open(db, address: str) -> bool:
             )
             return cur.fetchone() is not None
     except Exception as exc:
-        print(f"[copilot-email] conversation check failed for {address}: {exc}", flush=True)
+        print(f"[copilot-email] conversation check failed ({type(exc).__name__})", flush=True)
         return False
 
 
@@ -3689,13 +3763,6 @@ _vision_quote_cache: dict = {}
 _vision_quote_calls: dict = {}
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
-    return request.client.host if request.client else "unknown"
-
-
 def _vision_quote_throttled(ip: str) -> bool:
     now = time.time()
     calls = [t for t in _vision_quote_calls.get(ip, []) if now - t < VISION_QUOTE_WINDOW_SECONDS]
@@ -3735,14 +3802,15 @@ async def vision_quote_endpoint(
             content={"available": False, "why": "too many photo quotes, try again shortly"},
             status_code=429,
         )
-    data = await photo.read()
+    data = await photo.read(VISION_QUOTE_MAX_UPLOAD_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
     if len(data) > VISION_QUOTE_MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Photo too large (max 12 MB)")
 
     fingerprint = google_vision.image_fingerprint(data)
-    cached = _vision_quote_cache.get(fingerprint)
+    cache_key = (fingerprint, sqft)
+    cached = _vision_quote_cache.get(cache_key)
     if cached is not None:
         return JSONResponse(content={**cached, "cached": True})
 
@@ -3756,7 +3824,7 @@ async def vision_quote_endpoint(
     result["vision"] = vision
     if len(_vision_quote_cache) >= VISION_QUOTE_CACHE_MAX:
         _vision_quote_cache.pop(next(iter(_vision_quote_cache)), None)
-    _vision_quote_cache[fingerprint] = result
+    _vision_quote_cache[cache_key] = result
     return JSONResponse(content=result)
 
 
@@ -4526,7 +4594,7 @@ async def call_list_page(token: str, request: Request, db=Depends(get_db)):
     return templates.TemplateResponse(request=request, name="calllist.html", context={
         "token": token,
         "crew": crew,
-        "day_label": day.strftime("%A %-d %B"),
+        "day_label": f"{day.strftime('%A')} {day.day} {day.strftime('%B')}",
         "calls": call_list.list_for(db, crew_id, "construction", day),
         "progress": call_list.progress(db, crew_id, "construction", day),
         "saved": request.query_params.get("saved", ""),
@@ -4828,9 +4896,25 @@ async def read_login(request: Request):
 
 @app.post("/api/auth/login")
 async def api_login(identifier: str = Form(...), secret: str = Form(...), request: Request = None, db=Depends(get_db)):
+    keys = (
+        f"admin:{(identifier or '').strip().lower()[:100]}",
+        f"ip:{_client_ip(request)}",
+    )
+    wait = login_throttle.locked(db, *keys)
+    if wait:
+        return RedirectResponse(
+            url="/login?error=" + urllib.parse.quote(
+                f"Too many attempts. Try again in {login_throttle.human(wait)}."),
+            status_code=status.HTTP_303_SEE_OTHER)
     actor = _resolve_credentials(db, identifier, secret)
     if not actor:
-        return RedirectResponse(url="/login?error=Invalid+email+or+password", status_code=status.HTTP_303_SEE_OTHER)
+        wait = login_throttle.fail(db, *keys)
+        message = (f"Too many attempts. Try again in {login_throttle.human(wait)}."
+                   if wait else "Invalid email or password")
+        return RedirectResponse(
+            url="/login?error=" + urllib.parse.quote(message),
+            status_code=status.HTTP_303_SEE_OTHER)
+    login_throttle.clear(db, *keys)
     email = (actor.get("email") or "").strip()
     if _otp_enabled(db) and not email:
         return RedirectResponse(url="/login?error=No+email+on+file", status_code=status.HTTP_303_SEE_OTHER)
@@ -4868,7 +4952,7 @@ async def api_verify_otp(request: Request, code: str = Form(...), db=Depends(get
         return RedirectResponse(url="/login?error=Verification+expired+%E2%80%94+please+sign+in+again", status_code=status.HTTP_303_SEE_OTHER)
     with db.cursor() as cur:
         cur.execute(
-            "SELECT * FROM login_otps WHERE role = %s AND actor_id IS NOT DISTINCT FROM %s AND consumed = FALSE ORDER BY created_at DESC LIMIT 1;",
+            "SELECT * FROM login_otps WHERE role = %s AND actor_id IS NOT DISTINCT FROM %s AND consumed = FALSE ORDER BY created_at DESC LIMIT 1 FOR UPDATE;",
             (pending["role"], pending.get("id")),
         )
         row = cur.fetchone()
@@ -4895,6 +4979,17 @@ async def api_resend_otp(request: Request, db=Depends(get_db)):
     pending = auth_service.pending_from_token(request.cookies.get(auth_service.OTP_COOKIE))
     if not pending:
         return RedirectResponse(url="/login?error=Verification+expired+%E2%80%94+please+sign+in+again", status_code=status.HTTP_303_SEE_OTHER)
+    keys = (
+        f"admin-otp:{str(pending.get('id') or 0)[:100]}",
+        f"ip:{_client_ip(request)}",
+    )
+    wait = login_throttle.locked(db, *keys)
+    if wait:
+        return RedirectResponse(
+            url="/login/otp?error=" + urllib.parse.quote(
+                f"Too many codes requested. Try again in {login_throttle.human(wait)}."),
+            status_code=status.HTTP_303_SEE_OTHER)
+    login_throttle.fail(db, *keys)
     code = auth_service.generate_otp()
     _store_otp(db, pending["role"], pending.get("id"), pending.get("email"), code)
     ok, err = await _deliver_otp(pending.get("email"), code, {"name": pending.get("name")})
@@ -5092,14 +5187,30 @@ async def google_oauth_start(request: Request, service: str = "construction"):
 
 
 @app.get("/auth/google/callback")
-async def google_oauth_callback(request: Request, code: str = None, error: str = None, db=Depends(get_db)):
+async def google_oauth_callback(request: Request, code: str = None, state: str = None,
+                                error: str = None, db=Depends(get_db)):
     """Handle Google OAuth callback."""
-    state = request.cookies.get("google_oauth_state")
-    service = request.cookies.get("google_oauth_service", "construction")
+    state_cookie = request.cookies.get("google_oauth_state", "")
+    service = request.cookies.get("google_oauth_service", "")
+
+    def redirect_error(message: str):
+        response = RedirectResponse(
+            url="/login?error=" + urllib.parse.quote(message),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+        for cookie in ("google_oauth_state", "google_oauth_service"):
+            response.delete_cookie(cookie, path="/", secure=_secure_cookies(),
+                                   httponly=True, samesite="lax")
+        return response
+
+    if service != "construction":
+        return redirect_error("Invalid Google OAuth service")
+    if not state_cookie or not state or not hmac.compare_digest(state_cookie, state):
+        return redirect_error("Google sign-in could not be verified")
     if error:
-        return RedirectResponse(url=f"/login?error=Google+OAuth+cancelled%3A+{error}", status_code=status.HTTP_303_SEE_OTHER)
+        return redirect_error("Google OAuth was cancelled")
     if not code:
-        return RedirectResponse(url="/login?error=No+authorization+code+from+Google", status_code=status.HTTP_303_SEE_OTHER)
+        return redirect_error("No authorization code from Google")
     try:
         user = google_oauth.handle_google_callback(service, code, state)
         user_email = user["user_email"]
@@ -5125,13 +5236,17 @@ async def google_oauth_callback(request: Request, code: str = None, error: str =
                 actor = cur.fetchone()
                 db.commit()
         if not actor:
-            return RedirectResponse(url="/login?error=Failed+to+create+account", status_code=status.HTTP_303_SEE_OTHER)
+            return redirect_error("Failed to create account")
         role = actor.get("role", "worker")
         actor_dict = {"role": role, "id": actor["id"], "email": user_email, "name": user_name}
-        return _finish_login(actor_dict, request)
+        response = _finish_login(actor_dict, request)
+        for cookie in ("google_oauth_state", "google_oauth_service"):
+            response.delete_cookie(cookie, path="/", secure=_secure_cookies(),
+                                   httponly=True, samesite="lax")
+        return response
     except Exception as e:
-        print(f"[GOOGLE OAUTH] Callback error: {e}")
-        return RedirectResponse(url=f"/login?error=Google+sign-in+failed", status_code=status.HTTP_303_SEE_OTHER)
+        print(f"[GOOGLE OAUTH] Callback failed ({type(e).__name__})")
+        return redirect_error("Google sign-in failed")
 
 
 @app.post("/api/google/revoke")
@@ -7030,6 +7145,8 @@ async def materials_picker_quote(request: Request, items: str = Form("[]"),
     /instant-quote rather than inventing a second one, so a number from the
     sandbox and a number from the quote page are computed identically.
     """
+    if len(items) > 250_000:
+        raise HTTPException(status_code=413, detail="materials list is too large")
     try:
         chosen = json.loads(items) if items else []
     except json.JSONDecodeError:
@@ -7037,13 +7154,23 @@ async def materials_picker_quote(request: Request, items: str = Form("[]"),
     if not isinstance(chosen, list):
         raise HTTPException(status_code=400, detail="items must be a JSON array")
 
-    priced = material_picker.price_list(chosen)
+    try:
+        priced = material_picker.price_list(chosen)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     est = None
     try:
         manual = float(sqft or 0)
     except ValueError:
         manual = 0.0
-    prop = property_service.lookup_address(address) if address.strip() else None
+    prop = None
+    if project_type.strip() and address.strip():
+        if _materials_quote_throttled(_client_ip(request)):
+            raise HTTPException(
+                status_code=429,
+                detail="Too many address estimates. Please try again shortly.",
+            )
+        prop = property_service.lookup_address(address)
     if project_type.strip() and (prop or manual > 0):
         try:
             # Feed the picked items into the estimate as material-grade
@@ -7120,6 +7247,27 @@ def _jsonable_estimate(est):
     return walk(est)
 
 
+_MATERIALS_QUOTE_WINDOW_SECONDS = 300
+_MATERIALS_QUOTE_MAX_PER_WINDOW = 6
+_materials_quote_calls: dict[str, list[float]] = {}
+
+
+def _materials_quote_throttled(ip: str) -> bool:
+    now = time.time()
+    calls = [t for t in _materials_quote_calls.get(ip, [])
+             if now - t < _MATERIALS_QUOTE_WINDOW_SECONDS]
+    if len(calls) >= _MATERIALS_QUOTE_MAX_PER_WINDOW:
+        _materials_quote_calls[ip] = calls
+        return True
+    calls.append(now)
+    _materials_quote_calls[ip] = calls
+    if len(_materials_quote_calls) > 5000:
+        for key in [k for k, values in _materials_quote_calls.items()
+                    if not values or now - values[-1] > _MATERIALS_QUOTE_WINDOW_SECONDS]:
+            _materials_quote_calls.pop(key, None)
+    return False
+
+
 @app.get("/materials-picker", response_class=HTMLResponse)
 async def materials_picker_page(request: Request, search: str = "", category: str = ""):
     """Public material sandbox. No login.
@@ -7138,21 +7286,18 @@ async def materials_picker_page(request: Request, search: str = "", category: st
 @app.post("/api/materials-picker/price")
 async def materials_picker_price(request: Request, items: str = Form("[]")):
     """Price a chosen list. Public, no login, no lead created."""
+    if len(items) > 250_000:
+        raise HTTPException(status_code=413, detail="materials list is too large")
     try:
         chosen = json.loads(items) if items else []
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="items must be a JSON array")
     if not isinstance(chosen, list) or len(chosen) > 300:
         raise HTTPException(status_code=400, detail="send a list of at most 300 items")
-    clean = []
-    for it in chosen[:300]:
-        if not isinstance(it, dict):
-            continue
-        clean.append({"item_number": str(it.get("item_number", ""))[:80],
-                      "description": str(it.get("description", ""))[:300],
-                      "uom": str(it.get("uom", "each"))[:40],
-                      "qty": it.get("qty", 1)})
-    return JSONResponse(content=material_picker.price_list(clean))
+    try:
+        return JSONResponse(content=material_picker.price_list(chosen))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _estimate_source(lines: list[dict]) -> str:
@@ -7189,13 +7334,27 @@ async def materials_picker_submit(request: Request, name: str = Form(""),
     can be reproduced later. A quote that cannot be priced is not created and
     the reason is returned -- an unpriced quote is worse than none.
     """
-    priced = material_picker.price_list(json.loads(items) if items else [])
+    if len(items) > 250_000:
+        raise HTTPException(status_code=413, detail="materials list is too large")
+    try:
+        chosen = json.loads(items) if items else []
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="items must be a JSON array") from exc
+    try:
+        priced = material_picker.price_list(chosen)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not priced["lines"]:
         raise HTTPException(status_code=400, detail="Pick at least one material.")
-    if not (name.strip() or email.strip() or phone.strip()):
-        raise HTTPException(status_code=400, detail="Leave a name, email or phone number.")
+    if not (email.strip() or phone.strip()):
+        raise HTTPException(status_code=400, detail="Leave an email or phone number so we can respond.")
     if email.strip() and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", email.strip()):
         raise HTTPException(status_code=400, detail="That email does not look right.")
+    phone_digits = re.sub(r"\D", "", phone)
+    if phone.strip() and not 7 <= len(phone_digits) <= 15:
+        raise HTTPException(status_code=400, detail="That phone number does not look right.")
+    if not material_picker.submission_creates_lead():
+        raise HTTPException(status_code=503, detail="Materials list submissions are temporarily unavailable.")
     made_lead = False
     lead_id = None
     # Email OR phone raises a lead. This used to require an email, so a
@@ -7240,8 +7399,11 @@ async def materials_picker_submit(request: Request, name: str = Form(""),
             lead_id, made_lead = res["lead_id"], res["created"]
         except Exception as e:
             # A failed write must not lose their selection.
-            print(f"⚠️ materials sandbox lead save failed: {e}", flush=True)
-            made_lead = False
+            logger.error("materials sandbox lead save failed (%s)", type(e).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail="Could not save your list. Please try again.",
+            ) from None
         if made_lead:
             try:
                 zoho_sync.after_intake(db, lead_id)
@@ -10561,7 +10723,11 @@ async def business_summary(request: Request, db=Depends(get_db)):
 
 # --- SignalWire SMS webhook -------------------------------------------------
 @app.post("/comms/sms-webhook")
-async def inbound_sms_webhook(request: Request, db=Depends(get_db)):
+async def inbound_sms_webhook(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
     _verify_inbound_webhook(request)
     form = await request.form()
     From = form.get("From", "")
@@ -10662,18 +10828,31 @@ def _notify_owner_call(from_number: str, call_sid: str) -> None:
     threading.Thread(target=_send, daemon=True).start()
 
 
+def _verify_vapi_webhook(request: Request) -> None:
+    expected = (os.getenv("VAPI_WEBHOOK_SECRET")
+                or os.getenv("INBOUND_WEBHOOK_SECRET") or "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Vapi webhook authentication is not configured",
+        )
+    if request.query_params.get("key") != expected:
+        raise HTTPException(status_code=401, detail="bad webhook key")
+
+
 @app.post("/api/voice/vapi-events")
-async def vapi_events(request: Request, db=Depends(get_db)):
+async def vapi_events(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_vapi_webhook),
+    db=Depends(get_db),
+):
     """Vapi call events: log the call and alert the owner.
 
     Vapi owns the Broom Service line and answers it with the custom-LLM
     assistant. Without this webhook the call existed only inside Vapi: no row
     in /monitor and no text or email to the owner.
     """
-    expected = (os.getenv("VAPI_WEBHOOK_SECRET")
-                or os.getenv("INBOUND_WEBHOOK_SECRET") or "").strip()
-    if expected and request.query_params.get("key") != expected:
-        raise HTTPException(status_code=401, detail="bad webhook key")
+    _verify_vapi_webhook(request)
     try:
         payload = await request.json()
     except Exception:
@@ -10704,7 +10883,11 @@ async def vapi_events(request: Request, db=Depends(get_db)):
 
 # --- SignalWire voice webhooks ----------------------------------------------
 @app.post("/comms/voice-webhook")
-async def voice_webhook(request: Request, db=Depends(get_db)):
+async def voice_webhook(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
     _verify_inbound_webhook(request)
     form = await request.form()
     CallSid = form.get("CallSid", "unknown")
@@ -10725,13 +10908,18 @@ async def voice_webhook(request: Request, db=Depends(get_db)):
     twiml_payload = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Say voice="Polly.Joanna-Neural">{greeting}</Say>
-    <Record maxLength="30" playBeep="false" action="/comms/voice-action" transcribe="true" transcribeCallback="/comms/voice-transcribe"/>
+    <Record maxLength="30" playBeep="false" action="{_inbound_callback_url('/comms/voice-action')}" transcribe="true" transcribeCallback="{_inbound_callback_url('/comms/voice-transcribe')}"/>
 </Response>"""
     return Response(content=twiml_payload, media_type="application/xml")
 
 
 @app.post("/comms/voice-action")
-async def voice_action(request: Request, db=Depends(get_db)):
+async def voice_action(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
+    _verify_inbound_webhook(request)
     ai_response = "Thanks for the details. Our team will follow up shortly to schedule your free estimate. Have a great day!"
     twiml_payload = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
@@ -10742,7 +10930,12 @@ async def voice_action(request: Request, db=Depends(get_db)):
 
 
 @app.post("/comms/voice-transcribe")
-async def voice_transcribe(request: Request, db=Depends(get_db)):
+async def voice_transcribe(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
+    _verify_inbound_webhook(request)
     form = await request.form()
     TranscriptionText = form.get("TranscriptionText", "")
     From = form.get("From", "unknown")
@@ -10869,7 +11062,10 @@ def _follow_up_new_lead(lead_id: int) -> None:
                     print(f"📞[followup] SignalWire not configured, skipping dial for lead {lead_id}", flush=True)
                     return
                 base = _absolute_app_base()
-                swml_url = f"{base}/comms/outbound-voice.swml?to={urllib.parse.quote(to)}&lead_id={lead_id}"
+                swml_url = add_inbound_webhook_secret(
+                    f"{base}/comms/outbound-voice.swml?"
+                    f"{urllib.parse.urlencode({'to': to, 'lead_id': lead_id})}"
+                )
                 sid = signalwire.create_ai_outbound_call(to, swml_url)
             except Exception as e:
                 print(f"📞[followup] dial failed for lead {lead_id}: {e}", flush=True)
@@ -11015,13 +11211,17 @@ def _outbound_turn(db, sid, to, text, turns):
         twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Say voice="Polly.Joanna-Neural">{ai_reply}</Say>
-    <Record maxLength="60" playBeep="false" action="/comms/outbound-voice-action" transcribe="true" transcribeCallback="/comms/outbound-voice-transcribe"/>
+    <Record maxLength="60" playBeep="false" action="{_inbound_callback_url('/comms/outbound-voice-action')}" transcribe="true" transcribeCallback="{_inbound_callback_url('/comms/outbound-voice-transcribe')}"/>
 </Response>"""
     return Response(content=twiml, media_type="application/xml")
 
 
 @app.post("/comms/outbound-voice-webhook")
-async def outbound_voice_webhook(request: Request, db=Depends(get_db)):
+async def outbound_voice_webhook(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
     _verify_inbound_webhook(request)
     form = await request.form()
     sid = form.get("CallSid", "")
@@ -11065,13 +11265,18 @@ async def outbound_voice_webhook(request: Request, db=Depends(get_db)):
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Say voice="Polly.Joanna-Neural">{greeting}</Say>
-    <Record maxLength="60" playBeep="false" action="/comms/outbound-voice-action" transcribe="true" transcribeCallback="/comms/outbound-voice-transcribe"/>
+    <Record maxLength="60" playBeep="false" action="{_inbound_callback_url('/comms/outbound-voice-action')}" transcribe="true" transcribeCallback="{_inbound_callback_url('/comms/outbound-voice-transcribe')}"/>
 </Response>"""
     return Response(content=twiml, media_type="application/xml")
 
 
 @app.post("/comms/outbound-voice-action")
-async def outbound_voice_action(request: Request, db=Depends(get_db)):
+async def outbound_voice_action(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
+    _verify_inbound_webhook(request)
     form = await request.form()
     sid = form.get("CallSid", "")
     to = form.get("To", "")
@@ -11086,7 +11291,12 @@ async def outbound_voice_action(request: Request, db=Depends(get_db)):
 
 
 @app.post("/comms/outbound-voice-transcribe")
-async def outbound_voice_transcribe(request: Request, db=Depends(get_db)):
+async def outbound_voice_transcribe(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
+    _verify_inbound_webhook(request)
     form = await request.form()
     sid = form.get("CallSid", "")
     to = form.get("To", "")
@@ -11209,9 +11419,11 @@ async def outbound_call_route(request: Request, db=Depends(get_db)):
         return JSONResponse(content={"ok": False,
                                      "reason": f"SignalWire is not configured (missing {missing})."})
 
-    swml_url = (f"{_absolute_app_base()}/comms/outbound-voice.swml"
-                f"?to={urllib.parse.quote(to)}&lead_id={int(lead_id)}")
     try:
+        swml_url = add_inbound_webhook_secret(
+            f"{_absolute_app_base()}/comms/outbound-voice.swml?"
+            f"{urllib.parse.urlencode({'to': to, 'lead_id': int(lead_id)})}"
+        )
         sid = signalwire.create_ai_outbound_call(to, swml_url, raise_on_error=True)
     except Exception as exc:
         return JSONResponse(content={"ok": False, "reason": f"Call could not be placed: {exc}"})
@@ -11544,14 +11756,16 @@ def _build_voice_swml(prompt: str, ai_params_extra: dict | None = None,
             }
         ],
         "params": ai_params,
-        "post_prompt_url": _absolute_app_base() + "/api/voice/debug",
+        "post_prompt_url": _inbound_callback_url(
+            _absolute_app_base() + "/api/voice/debug"),
         "pronounce": [
             {"replace": "Buildstack", "with": "build stack", "ignore_case": True},
             {"replace": "Vrbo", "with": "virbo", "ignore_case": True},
             {"replace": "Airbnb", "with": "air bnb", "ignore_case": True},
         ],
         "SWAIG": {
-            "defaults": {"web_hook_url": _absolute_app_base() + "/api/voice/tool"},
+            "defaults": {"web_hook_url": _inbound_callback_url(
+                _absolute_app_base() + "/api/voice/tool")},
             "functions": [
                                 {
                                     "function": "register_lead",
@@ -11866,13 +12080,18 @@ def _vapi_inbound_sip_uri() -> str:
 
 @app.api_route("/voice.swml", methods=["GET", "POST"], operation_id="voice_swml")
 @app.api_route("/voice-app.swml", methods=["GET", "POST"], operation_id="voice_app_swml")
-async def voice_swml(db=Depends(get_db)):
+async def voice_swml(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
     """Handle inbound calls to the Construction line.
 
     During business hours (8am-7pm ET, Mon-Sat), forward to the owner's personal
     cell if call_forwarding is enabled. After hours, the AI assistant answers.
     The owner can toggle forwarding on/off from the dashboard.
     """
+    _verify_inbound_webhook(request)
     # Check if call forwarding is enabled and if it's business hours
     try:
         with db.cursor() as cur:
@@ -11928,7 +12147,12 @@ async def voice_swml(db=Depends(get_db)):
 
 
 @app.api_route("/comms/outbound-voice.swml", methods=["GET", "POST"], operation_id="outbound_voice_swml")
-async def outbound_voice_swml(request: Request, db=Depends(get_db)):
+async def outbound_voice_swml(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
+    _verify_inbound_webhook(request)
     to = request.query_params.get("to") or request.query_params.get("To") or ""
     if not to:
         try:
@@ -12590,7 +12814,12 @@ def _voice_tool_authorized(request: Request, payload: dict) -> bool:
 
 
 @app.api_route("/api/voice/tool", methods=["POST"])
-async def voice_tool(request: Request, db=Depends(get_db)):
+async def voice_tool(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
+    _verify_inbound_webhook(request)
     try:
         payload = await request.json()
     except Exception:
@@ -12618,7 +12847,7 @@ async def voice_tool(request: Request, db=Depends(get_db)):
                 except Exception:
                     args = None
 
-    print(f"VOICE-TOOL call={function_name} args={json.dumps(args) if args is not None else None}", flush=True)
+    print(f"VOICE-TOOL call={function_name}", flush=True)
 
     if not function_name or function_name not in VOICE_ALLOWED_TOOLS:
         return JSONResponse({"response": (
@@ -12631,14 +12860,14 @@ async def voice_tool(request: Request, db=Depends(get_db)):
         handlers = build_tool_handlers(db, stripe_svc)
         result = handlers[function_name](**args)
     except TypeError as e:
-        print(f"⚠️ VOICE-TOOL bad args: {e}", flush=True)
+        print(f"⚠️ VOICE-TOOL bad args ({type(e).__name__})", flush=True)
         return JSONResponse({"response": "I didn't catch all the details. Could you repeat that?"})
     except Exception as e:
-        print(f"⚠️ VOICE-TOOL error: {e}", flush=True)
+        print(f"⚠️ VOICE-TOOL error ({type(e).__name__})", flush=True)
         return JSONResponse({"response": "That hit a snag — I'll have the team follow up by text."})
 
     text = _swaig_tool_response_text(function_name, result)
-    print(f"VOICE-TOOL result={text[:400]}", flush=True)
+    print(f"VOICE-TOOL completed={function_name}", flush=True)
     return JSONResponse({"response": text})
 
 
@@ -12712,7 +12941,7 @@ def _voice_call_sides(db, data: dict, call_id):
             lead_id = row.get("lead_id")
             direction = direction or str(row.get("direction") or "").strip().lower()
         except Exception as exc:
-            print(f"⚠️ VOICE-DEBUG opt-out lookup failed: {exc}", flush=True)
+            print(f"⚠️ VOICE-DEBUG opt-out lookup failed ({type(exc).__name__})", flush=True)
             try:
                 db.rollback()
             except Exception:
@@ -12748,7 +12977,7 @@ def _voice_call_sides(db, data: dict, call_id):
                     cur.execute("SELECT phone FROM leads WHERE id = %s;", (lead_id,))
                     number = str((cur.fetchone() or {}).get("phone") or "").strip()
             except Exception as exc:
-                print(f"⚠️ VOICE-DEBUG lead phone lookup failed: {exc}", flush=True)
+                print(f"⚠️ VOICE-DEBUG lead phone lookup failed ({type(exc).__name__})", flush=True)
         return direction, number
     # Inbound: the caller is who asked us to stop. caller_id_number is the
     # post-prompt payload's own field for that; from/caller are older shapes.
@@ -12765,7 +12994,7 @@ def _record_spoken_opt_out(db, data: dict, call_id) -> bool:
     number = _spoken_opt_out_number(db, data, call_id)
     digits = re.sub(r"\D", "", number)
     if len(digits) < 10:
-        print(f"⚠️ VOICE-DEBUG spoken opt-out with no usable number: {number!r}", flush=True)
+        print("⚠️ VOICE-DEBUG spoken opt-out had no usable number", flush=True)
         return False
     if _is_our_number(number):
         return False
@@ -12773,7 +13002,7 @@ def _record_spoken_opt_out(db, data: dict, call_id) -> bool:
         suppression.honor_opt_out(db, phone=number,
                                   reason="said stop on an AI call", actor="voice-agent")
     except Exception as exc:
-        print(f"⚠️ VOICE-DEBUG spoken opt-out could not be recorded for {number}: {exc}",
+        print(f"⚠️ VOICE-DEBUG spoken opt-out could not be recorded ({type(exc).__name__})",
               flush=True)
         return False
     if call_id:
@@ -12785,13 +13014,18 @@ def _record_spoken_opt_out(db, data: dict, call_id) -> bool:
         except Exception as exc:
             # The suppression entry is the thing that stops the next dial; a
             # failed status update is cosmetic by comparison.
-            print(f"⚠️ VOICE-DEBUG could not mark {call_id} opted_out: {exc}", flush=True)
-    print(f"📞[call] spoken opt-out suppressed {number}", flush=True)
+            print(f"⚠️ VOICE-DEBUG could not mark call opted_out ({type(exc).__name__})", flush=True)
+    print("📞[call] spoken opt-out suppressed a number", flush=True)
     return True
 
 
 @app.api_route("/api/voice/debug", methods=["GET", "POST"], operation_id="voice_debug")
-async def voice_debug(request: Request, db=Depends(get_db)):
+async def voice_debug(
+    request: Request,
+    _webhook_auth: None = Depends(_verify_inbound_webhook),
+    db=Depends(get_db),
+):
+    _verify_inbound_webhook(request)
     raw = await request.body()
     try:
         data = json.loads(raw or b"{}")
@@ -12799,7 +13033,7 @@ async def voice_debug(request: Request, db=Depends(get_db)):
         data = {"raw": raw.decode("utf-8", "replace")[:4000]}
     if not isinstance(data, dict):
         data = {"raw": json.dumps(data, default=str)[:4000]}
-    print(f"VOICE-DEBUG {json.dumps(data, default=str)[:4000]}", flush=True)
+    print("VOICE-DEBUG post-prompt event received", flush=True)
 
     actions = data.get("action")
     if actions and "fetch_conversation" in (actions if isinstance(actions, list) else [actions]):
@@ -12854,7 +13088,7 @@ async def voice_debug(request: Request, db=Depends(get_db)):
                     )
             db.commit()
         except Exception as e:
-            print(f"⚠️ VOICE-DEBUG log insert failed: {e}", flush=True)
+            print(f"⚠️ VOICE-DEBUG log insert failed ({type(e).__name__})", flush=True)
 
     # The SWML agent cannot write to the suppression list itself, and its
     # "you can say stop" prompt is not an opt-out. If the caller's own turns
@@ -13174,6 +13408,8 @@ async def embed_quote_submit(
         return back(None, 200)
     if not email:
         return back("Please add your email — we'll send your quote there.", 422)
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", email):
+        return back("Please add a valid email address.", 422)
 
     prop = property_service.lookup_address(address)
     manual_sqft = 0
@@ -13771,6 +14007,18 @@ def _call_list_loop():
             time.sleep(1800)
 
 
+def _log_debug_active_lead_count(db_url):
+    with psycopg.connect(db_url, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS active_leads FROM leads "
+                "WHERE status IN ('quoted','deposit','in_progress') "
+                "AND company = 'construction';"
+            )
+            row = cur.fetchone()
+    print(f"[debug-active] active_leads={row['active_leads'] if row else 0}", flush=True)
+
+
 def _start_lead_source_scheduler():
     try:
         interval_h = max(0.5, float(os.getenv("LEAD_SCAN_INTERVAL_HOURS", "6") or 6))
@@ -13851,14 +14099,7 @@ def _start_lead_source_scheduler():
         debug_active = (os.getenv("LEAD_DEBUG_ACTIVE", "") or "").strip().lower() in ("1", "true", "yes", "on")
         if debug_active:
             try:
-                with psycopg.connect(db_url, row_factory=dict_row) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT id, name, phone, email, project_type, status, deposit_status "
-                            "FROM leads WHERE status IN ('quoted','deposit','in_progress') "
-                            "AND company = 'construction' ORDER BY created_at DESC;"
-                        )
-                        print(f"[debug-active] rows={cur.fetchall()}", flush=True)
+                _log_debug_active_lead_count(db_url)
             except Exception as exc:
                 print(f"[debug-active] failed: {exc}", flush=True)
         digest_on = (os.getenv("LEAD_PIPELINE_DIGEST", "") or "").strip().lower() in ("1", "true", "yes", "on")
@@ -13893,30 +14134,44 @@ def _start_lead_source_scheduler():
 @app.post("/api/email/inbound")
 async def email_inbound_webhook(request: Request):
     secret = (os.getenv("INBOUND_EMAIL_SECRET", "") or "").strip()
-    if secret:
-        # Accept the shared secret however the provider carries it. Resend signs
-        # with Svix and sends `svix-signature`; the old check only looked at a
-        # `?secret=` query param, so every genuine delivery 401'd and inbound
-        # email was never ingested.
+    if not secret:
+        return JSONResponse(
+            content={"ok": False, "error": "webhook authentication is not configured"},
+            status_code=503,
+        )
+
+    payload = await request.body()
+    if secret.startswith("whsec_"):
+        authorized = verify_svix_signature(secret, payload, request.headers)
+    else:
+        # Retain shared-token compatibility for providers configured with a
+        # custom header or query parameter; Resend's whsec_ secrets use Svix.
         candidates = [
             request.query_params.get("secret"),
             request.headers.get("X-Webhook-Secret"),
             request.headers.get("X-Resend-Secret"),
             request.headers.get("X-Resend-Signature"),
-            (request.headers.get("svix-signature") or "").split(" ")[0] or None,
         ]
-        if not any(g and hmac.compare_digest(g.strip(), secret) for g in candidates):
-            return JSONResponse(content={"ok": False, "error": "unauthorized"}, status_code=401)
+        authorized = any(
+            value and hmac.compare_digest(value.strip(), secret)
+            for value in candidates
+        )
+    if not authorized:
+        return JSONResponse(content={"ok": False, "error": "unauthorized"}, status_code=401)
+
     try:
-        body = await request.json()
+        body = json.loads(payload)
         result = inbound_email.handle_webhook_payload(
             body, "construction", os.getenv("SMTP_FROM", "") or "hello@bizstackperks.com"
         )
         print(f"[email-inbound] webhook ingested: {result}", flush=True)
         return JSONResponse(content={"ok": True, **result})
-    except Exception as exc:
-        print(f"[email-inbound] webhook error: {exc}", flush=True)
-        return JSONResponse(content={"ok": False, "error": str(exc)[:300]}, status_code=500)
+    except Exception:
+        logger.exception("Inbound email webhook processing failed")
+        return JSONResponse(
+            content={"ok": False, "error": "webhook processing failed"},
+            status_code=500,
+        )
 
 
 @app.post("/lead-sources/scan")
@@ -16124,92 +16379,117 @@ async def tidy_webhook_receiver(token: str, request: Request, db=Depends(get_db)
     try:
         payload = json.loads(raw or b"{}")
     except ValueError:
-        return JSONResponse({"ok": True, "stored": False, "why": "not json"})
+        return JSONResponse(
+            {"ok": False, "stored": False, "why": "not json"}, status_code=400)
     if not isinstance(payload, dict):
-        return JSONResponse({"ok": True, "stored": False, "why": "not an object"})
+        return JSONResponse(
+            {"ok": False, "stored": False, "why": "not an object"}, status_code=400)
     try:
         result = tidy_webhook.record(db, payload)
     except Exception as exc:
-        print(f"[tidy-webhook] store failed: {exc}", flush=True)
-        return JSONResponse({"ok": True, "stored": False})
-    print(f"[tidy-webhook] {result}", flush=True)
+        print(f"[tidy-webhook] store failed ({type(exc).__name__})", flush=True)
+        return JSONResponse(
+            {"ok": False, "stored": False}, status_code=500)
+    print("[tidy-webhook] event stored", flush=True)
     return JSONResponse(result)
 
 
 @app.post("/api/webhooks/leads")
 async def website_lead_webhook(request: Request, db=Depends(get_db)):
+    secret = (os.getenv("LEADS_WEBHOOK_SECRET") or "").strip()
+    if len(secret.encode("utf-8")) < 32:
+        raise HTTPException(status_code=503, detail="Lead webhook is not configured")
+    raw_body = await request.body()
+    if len(raw_body) > 1_048_576:
+        raise HTTPException(status_code=413, detail="Webhook body is too large")
+    signature = request.headers.get("X-Lead-Signature", "")
+    if not verify_timestamped_hmac_sha256_signature(secret, raw_body, signature):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
     try:
-        data = await request.json()
-    except Exception:
+        data = json.loads(raw_body)
+    except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid JSON")
-    
-    name = data.get("name") or data.get("full_name") or ""
-    phone = data.get("phone") or ""
-    email = data.get("email") or ""
-    project_type = data.get("project_type") or data.get("service") or ""
-    address = data.get("address") or ""
-    description = data.get("description") or data.get("message") or data.get("notes") or ""
-    source = data.get("source") or "website_webhook"
-    
+
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object")
+
+    def text_field(*keys, max_length):
+        value = next(
+            (data.get(key) for key in keys if data.get(key) not in (None, "")),
+            "",
+        )
+        if not isinstance(value, str):
+            raise HTTPException(status_code=400, detail=f"{keys[0]} must be a string")
+        value = value.strip()
+        if len(value) > max_length:
+            raise HTTPException(status_code=400, detail=f"{keys[0]} is too long")
+        return value
+
+    name = text_field("name", "full_name", max_length=255)
+    phone = text_field("phone", max_length=50)
+    email = text_field("email", max_length=255)
+    project_type = text_field("project_type", "service", max_length=120)
+    address = text_field("address", max_length=255)
+    description = text_field("description", "message", "notes", max_length=4000)
+    source = text_field("source", max_length=50) or "website_webhook"
+    budget = text_field("budget", max_length=120)
+    timeline = text_field("timeline", max_length=120)
+
     if not name:
         raise HTTPException(status_code=400, detail="Name is required")
-    
+
     try:
         res = lead_intake.intake_lead(
             db, company="construction", source=source, name=name, phone=phone,
             email=(email or "").strip(), address=address, description=description,
             project_type=project_type,
-            extra=data,
+            extra={"budget": budget, "timeline": timeline},
         )
         lead_id = res["lead_id"]
         created = res.get("created", True)
-        
+
         if created:
             try:
                 auto_reply.notify_owner_email(
                     "construction", lead_id=lead_id, name=name, phone=phone,
                     email=(email or "").strip(), service=(project_type or ""), address=address,
-                    budget=data.get("budget", ""), timeline=data.get("timeline", ""),
+                    budget=budget, timeline=timeline,
                     message=description, source=source,
                 )
             except Exception as e:
-                print(f"⚠️ webhook lead owner notify failed: {e}", flush=True)
+                print(f"[lead-webhook] owner notify failed ({type(e).__name__})", flush=True)
             try:
                 auto_reply.auto_reply_to_lead(
                     db, "construction", name=name, phone=phone, email=(email or "").strip(),
                     service=(project_type or ""), address=address,
-                    budget=data.get("budget", ""), timeline=data.get("timeline", ""),
+                    budget=budget, timeline=timeline,
                     message=description, source=source, lead_id=lead_id,
                 )
             except Exception as e:
-                print(f"⚠️ webhook lead auto-reply failed: {e}", flush=True)
+                print(f"[lead-webhook] auto-reply failed ({type(e).__name__})", flush=True)
             try:
                 _follow_up_new_lead(lead_id)
             except Exception as e:
-                print(f"⚠️ webhook lead follow-up failed: {e}", flush=True)
+                print(f"[lead-webhook] follow-up failed ({type(e).__name__})", flush=True)
             try:
                 await asyncio.to_thread(lead_pipeline.on_lead_created, db, lead_id)
             except Exception as e:
-                print(f"⚠️ webhook lead cascade failed: {e}", flush=True)
+                print(f"[lead-webhook] pipeline cascade failed ({type(e).__name__})", flush=True)
             await asyncio.to_thread(zoho_sync.after_intake, db, lead_id)
-        
+
         return JSONResponse(content={"status": "success", "lead_id": lead_id, "created": created})
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.error("Website lead webhook failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Unable to process lead webhook") from None
 
 
 # --- Zoho CRM webhook (for updates from Zoho) ---------------------------------
 @app.post("/api/webhooks/zoho")
-async def zoho_webhook(request: Request, db=Depends(get_db)):
-    try:
-        data = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON")
-    
-    # Zoho can send lead updates in different formats
-    # This is a basic receiver - can be expanded based on actual Zoho webhook format
-    print(f"📥 Zoho webhook received: {json.dumps(data)[:200]}", flush=True)
-    return JSONResponse(content={"status": "received"})
+async def zoho_webhook():
+    raise HTTPException(
+        status_code=501,
+        detail="Zoho webhook update handling is not implemented",
+    )
 
 
 # --- Inbound bid webhook ----------------------------------------------------
@@ -16221,7 +16501,13 @@ async def bids_webhook(request: Request, db=Depends(get_db)):
     if not bid_opportunities.webhook_enabled():
         raise HTTPException(status_code=503, detail="Bid webhook not configured")
 
-    raw = (await request.body()).decode("utf-8", errors="replace")
+    raw_bytes = await request.body()
+    if len(raw_bytes) > 1_048_576:
+        raise HTTPException(status_code=413, detail="Webhook body is too large")
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="Body must be UTF-8 JSON")
     sig = request.headers.get("X-Bids-Signature", "")
     if not bid_opportunities.verify_signature(raw, sig):
         raise HTTPException(status_code=401, detail="Bad signature")
@@ -16231,21 +16517,37 @@ async def bids_webhook(request: Request, db=Depends(get_db)):
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Body must be valid JSON")
 
-    # A single post may carry one object or a batch under "bids".
-    items = payload.get("bids") if isinstance(payload, dict) and isinstance(payload.get("bids"), list) else [payload]
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object")
+    if "bids" in payload:
+        if not isinstance(payload["bids"], list):
+            raise HTTPException(status_code=400, detail="bids must be a list")
+        items = payload["bids"]
+    else:
+        items = [payload]
+    if not items:
+        raise HTTPException(status_code=400, detail="At least one bid is required")
+    if len(items) > 100:
+        raise HTTPException(status_code=413, detail="At most 100 bids may be sent")
 
     results, rejected, errors = [], [], []
-    for item in items[:100]:
+    for index, item in enumerate(items):
         try:
             r = bid_opportunities.upsert_from_webhook(db, item, _BID_COMPANY)
         except Exception as e:
-            errors.append(str(e))
+            db.rollback()
+            logger.warning("bid webhook item %s failed (%s)", index, type(e).__name__)
+            errors.append({"index": index, "error": "write failed"})
             continue
         # upsert reports validation failures as a normal return, so they have to be
         # split out here -- otherwise a payload with no name counts as a success and
         # the sender gets a 200 for something that was thrown away.
         if r.get("error"):
-            rejected.append({"error": r["error"], "name": (item or {}).get("name")})
+            rejected.append({
+                "index": index,
+                "error": r["error"],
+                "name": item.get("name") if isinstance(item, dict) else None,
+            })
         else:
             results.append(r)
 
@@ -16254,8 +16556,8 @@ async def bids_webhook(request: Request, db=Depends(get_db)):
     print(f"🪝 bid webhook: {created} new, {updated} updated, "
           f"{len(rejected)} rejected, {len(errors)} errors", flush=True)
 
-    # 200 only when at least one row actually landed.
-    status = 200 if results else (422 if rejected or errors else 400)
+    # Successful rows are idempotent, so a retry can safely recover partial writes.
+    status = 500 if errors else (422 if rejected else 200)
     return JSONResponse(
         content={
             "received": len(items),
@@ -18825,14 +19127,6 @@ async def payroll_pay_worker(run_id: int, crew_id: int, request: Request, db=Dep
     )
 
 
-@app.post("/api/webhooks/tidy")
-async def tidy_outbound_webhook(request: Request):
-    payload = await request.json()
-    print(f"🧹 [tidy-webhook] event received: {payload}", flush=True)
-    res = await asyncio.to_thread(tidy_service.record_tidy_event, payload)
-    return {"ok": True, **res}
-
-
 @app.post("/api/payments/connect-webhook")
 async def connect_webhook(request: Request, db=Depends(get_db)):
     payload = await request.body()
@@ -18970,8 +19264,12 @@ async def property_lookup_api(request: Request, address: str = ""):
         if result:
             return JSONResponse({"ok": True, "sqft": result.get("sqft"), "beds": result.get("beds"), "baths": result.get("baths"), "address": result.get("address")})
         return JSONResponse({"ok": False})
-    except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=200)
+    except Exception as exc:
+        logger.warning("property lookup failed (%s)", type(exc).__name__)
+        return JSONResponse(
+            {"ok": False, "error": "Property lookup failed"},
+            status_code=502,
+        )
 
 
 @app.get("/api/copilot/history")
@@ -19871,7 +20169,7 @@ async def _deliver_portal_code(client: dict, code: str, purpose: str = "login") 
     """Email a one-time code to a portal client. Never includes payment details."""
     cfg = _smtp_cfg()
     if not (cfg.get("from") or "").strip():
-        print(f"[portal OTP] email not configured — code for {client.get('email')}: {code}", flush=True)
+        logger.warning("portal OTP email delivery is not configured")
         return False, "Email delivery is not set up yet. Call or text the office."
     name = (client.get("name") or "there").split()[0]
     if purpose == portal_service.OTP_RESET:
@@ -19891,11 +20189,11 @@ async def _deliver_portal_code(client: dict, code: str, purpose: str = "login") 
             {"SMTP_FROM": cfg["from"], "SMTP_NAME": cfg["name"]},
             client.get("email") or "", subject, body)
         if not ok:
-            logger.warning("portal code email returned False for %s", client.get("email"))
+            logger.warning("portal OTP email delivery returned False")
             return False, "We could not send the email. Call or text the office."
         return True, ""
     except Exception as e:
-        logger.warning("portal code email failed for %s: %s", client.get("email"), e)
+        logger.warning("portal OTP email failed (%s)", type(e).__name__)
         return False, "We could not send the email. Call or text the office."
 
 
@@ -19989,9 +20287,9 @@ async def portal_forgot_submit(request: Request, email: str = Form(""), db=Depen
     if client:
         code = auth_service.generate_otp()
         portal_service.store_otp(db, int(client["id"]), email, code, portal_service.OTP_RESET)
-        ok, err = await _deliver_portal_code(client, code, portal_service.OTP_RESET)
+        ok, _ = await _deliver_portal_code(client, code, portal_service.OTP_RESET)
         if not ok:
-            logger.warning("forgot-password email failed for %s: %s", email, err)
+            logger.warning("forgot-password email delivery failed")
     return RedirectResponse(
         url="/portal/forgot?sent=1&email=" + urllib.parse.quote(email),
         status_code=status.HTTP_303_SEE_OTHER)
@@ -20813,12 +21111,14 @@ async def _email_signed_contract(db, bid: dict, result: dict, *, signer_name: st
     body = "\n".join(lines)
     try:
         cfg = documents_service.smtp_config_from_env()
-        await documents_service.send_email(
+        delivered = await documents_service.send_email(
             cfg, admin_email(),
             f"Signed: {bid.get('name') or ('Bid #' + str(bid_id))} — {signer_name}",
             body, attachment=pdf,
             filename=f"BuildStack-Contract-Signed-Bid-{bid_id}.pdf")
-        return True
+        if not delivered:
+            logger.warning("signed contract email delivery returned False for bid %s", bid_id)
+        return bool(delivered)
     except Exception as exc:
         logger.warning("signed contract email failed for bid %s: %s", bid_id, exc)
         return False
@@ -20969,7 +21269,8 @@ def _crew_verify_otp(db, crew_id: int, code: str) -> tuple[bool, str]:
         cur.execute("""
             SELECT * FROM login_otps
              WHERE role = 'worker' AND actor_id = %s AND purpose = %s AND consumed = FALSE
-             ORDER BY id DESC LIMIT 1;
+             ORDER BY id DESC LIMIT 1
+             FOR UPDATE;
         """, (int(crew_id), CREW_RESET_PURPOSE))
         row = cur.fetchone()
         if not row:
@@ -20996,7 +21297,7 @@ async def _deliver_crew_code(row: dict, code: str) -> tuple[bool, str]:
     if not to:
         return False, "There is no email on file for you. Call the office to reset your PIN."
     if not (cfg.get("from") or "").strip():
-        print(f"[crew OTP] email not configured — code for {to}: ***REDACTED***", flush=True)
+        logger.warning("crew OTP email delivery is not configured")
         return False, "Email delivery is not set up. Call the office."
     name = (row.get("name") or "there").split()[0]
     body = (
@@ -21005,12 +21306,15 @@ async def _deliver_crew_code(row: dict, code: str) -> tuple[bool, str]:
         "your PIN has not changed.\n\n"
         f"— {company()['name']}\n{company()['phone']}\n")
     try:
-        await documents_service.send_email(
+        delivered = await documents_service.send_email(
             {"SMTP_FROM": cfg["from"], "SMTP_NAME": cfg["name"]},
             to, f"Your {cfg['name']} crew PIN reset code", body)
+        if not delivered:
+            logger.warning("crew reset code email delivery returned False")
+            return False, "We could not send the email. Call the office."
         return True, ""
     except Exception as e:
-        logger.warning("crew reset code email failed for %s: %s", to, e)
+        logger.warning("crew reset code email failed (%s)", type(e).__name__)
         return False, "We could not send the email. Call the office."
 
 

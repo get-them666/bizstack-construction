@@ -120,8 +120,14 @@ class Quote(Base):
     
     # Relationships
     photos = relationship("Photo", back_populates="quote", cascade="all, delete-orphan")
-    vision_analysis = relationship("VisionAnalysis", back_populates="quote", uselist=False)
-    appointment = relationship("ScheduledAppointment", back_populates="quote", uselist=False)
+    vision_analysis = relationship(
+        "VisionAnalysis", back_populates="quote", uselist=False,
+        foreign_keys="VisionAnalysis.quote_id",
+    )
+    appointment = relationship(
+        "ScheduledAppointment", back_populates="quote", uselist=False,
+        foreign_keys="ScheduledAppointment.quote_id",
+    )
     pricing_rules_applied = relationship("QuotePricingRule", back_populates="quote", cascade="all, delete-orphan")
 
     def __repr__(self):
@@ -182,7 +188,10 @@ class VisionAnalysis(Base):
     processing_time_seconds = Column(Float, nullable=True)
     
     # Relationships
-    quote = relationship("Quote", back_populates="vision_analysis", uselist=False)
+    quote = relationship(
+        "Quote", back_populates="vision_analysis", uselist=False,
+        foreign_keys=[quote_id],
+    )
 
     def __repr__(self):
         return f"<VisionAnalysis #{self.id} for Quote #{self.quote_id}>"
@@ -227,7 +236,10 @@ class ScheduledAppointment(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
     
     # Relationships
-    quote = relationship("Quote", back_populates="appointment", uselist=False)
+    quote = relationship(
+        "Quote", back_populates="appointment", uselist=False,
+        foreign_keys=[quote_id],
+    )
 
     def __repr__(self):
         return f"<Appointment #{self.id} for Quote #{self.quote_id}>"

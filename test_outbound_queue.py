@@ -209,6 +209,7 @@ class _Wire:
 
 def _install(monkeypatch, wire, allow=True):
     """Opt the campaign in and freeze out SignalWire and the suppression gate."""
+    monkeypatch.setenv("INBOUND_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("OUTBOUND_CAMPAIGN_ENABLED", "1")
     monkeypatch.delenv("DISABLE_OUTBOUND_CAMPAIGN", raising=False)
     monkeypatch.setenv("OUTBOUND_CAMPAIGN_MAX", "5")

@@ -3668,7 +3668,7 @@ Set up Facebook Page posting for BuildStack Construction LLC. The initial short-
 
 **2. Updated Production Environment**
 - Added `FB_PAGE_ID=1357882134064683` to `/opt/bizstack/construction.env`
-- Added `FB_PAGE_TOKEN=EAAQxQ9UaPS4BTA6kk2aC2quvptwAs6onY3qofuCezOox4MTaVq83vR09lh592BTpqjg4MybjvHJ3jClTGB2R9SpCVoHQposJ4gJTKI1tRrzlzZBLMNoaGJyDbw2VnZBswgMPWEJERCFrbasli7hN3wip07z4kCUjGvrTBqTYSuowjojFCl8vjEVj6ZCFLAlYGL2` to `/opt/bizstack/construction.env`
+- Added `FB_PAGE_TOKEN=[REDACTED]` to `/opt/bizstack/construction.env`
 - Stopped and recreated container to force environment reload
 
 **3. Verified Integration**
@@ -4615,4 +4615,87 @@ SIGNALWIRE_* all set ✓
 - No outbound email/SMS calls unless explicitly approved.
 
 **Gate:** 94/94 live smoke tests pass; py_compile clean; no new pyflakes errors; brand check clean.
+
+## 2026-12-14 — System audit continuation
+
+### Changes
+- Made inbound carrier webhook authentication fail closed: a missing `INBOUND_WEBHOOK_SECRET` returns HTTP 503; an invalid or missing request secret returns HTTP 403. Added a regression test for the unconfigured case.
+- Removed the tracked Zoho widget TLS key/certificate pair. The Node server now requires explicit `ZOHO_WIDGET_TLS_KEY_PATH` and `ZOHO_WIDGET_TLS_CERT_PATH` values and reads the matching pair from those paths; local key/certificate files are ignored.
+- Redacted an exposed provider credential from this working copy of the session log. Existing Git history was not rewritten; revoke/rotate the credential and treat prior copies as exposed.
+- Continued the route/UI/background-job inventory, but did not complete trace-by-trace review or full-system repair. The legacy quote-engine sidecar was left unchanged because its active deployment status remains unconfirmed.
+
+### Validation and remaining work
+- `test_p0_regressions.py`: 10 passed. Python compilation, `git diff --check`, and `node --check` passed.
+- The earlier full-suite run reported 1,414 passed, 66 skipped, 53 errors and 43 warnings. The errors were database tests requiring unavailable local PostgreSQL/CLI tools; the suite is not fully green.
+- No application server was started; no production host, deployment, or live external service was accessed.
+- Before deploying, configure `INBOUND_WEBHOOK_SECRET` in the actual production runtime and provision a matching TLS certificate/key pair for the Node service. Confirm the quote-engine sidecar's deployment status. The tracked credential should be revoked/rotated because Git history still contains prior material.
+- No commit or deployment was made.
+
+## 2026-12-15 — System audit continuation: voice callback chain
+
+### Changes
+- Made the SignalWire voice recording/transcription callbacks require the configured inbound secret, and added the encoded secret to every generated follow-up callback URL.
+- Protected `/voice.swml`, `/voice-app.swml`, and `/comms/outbound-voice.swml`; the latter returns lead-specific data, and the inbound SWML can contain the owner's forwarding number.
+- Added a shared URL-signing helper and wired the owner-call, follow-up, campaign, scheduled-call, and bid-call paths to it. Calls now fail clearly rather than being placed with an unusable unauthenticated SWML URL when the secret is missing.
+- Made Vapi webhook authentication fail closed when no secret is configured. Added early auth dependencies so invalid carrier callbacks are rejected before opening a database connection.
+- Passed `INBOUND_WEBHOOK_SECRET` and `VAPI_WEBHOOK_SECRET` through the deployment Compose environment without committing secret values. Updated the live smoke check to require the inbound secret in its environment and send it as a header.
+- Added regression coverage for callback signing, protected SWML, auth-before-database ordering, and missing-secret behavior.
+
+### Validation and remaining work
+- Targeted webhook, outbound-call, queue, scheduled-call, and quote-flow tests passed; the final callback/auth-order set passed 105 tests. Frontend template/smoke tests passed (13).
+- Full-suite run: 1,431 passed, 66 skipped, 43 warnings, 53 errors, and no test failures. The errors were local PostgreSQL connection refusals and a missing local executable; the suite is not fully green. The full run preceded the final auth-before-database dependency-order test, which passed in the targeted rerun.
+- Pyflakes scanned 344 Python files with no undefined-name or syntax findings; 159 existing warnings remain. Changed Python files compile, `git diff --check` passes, and the construction-brand check is clean.
+- Local Uvicorn smoke used lifespan disabled and a non-routable test database: `/health` correctly returned 503; unauthenticated inbound/outbound SWML and voice-action callbacks returned 403, and a bad Vapi key returned 401. No production host or external service was accessed.
+- Before deployment, set the runtime secrets and update the carrier/Vapi callback configuration to send the required query key. The deployed quote-engine sidecar remains unconfirmed; its Compose file publishes port 8005 and its admin/detail routes remain unauthenticated. The full route/frontend/database/background-job audit is still incomplete. No commit or deployment was made.
+
+## 2026-12-15 — System audit continuation: full-suite and job inventory
+
+### Findings
+- Extended the static inventory: 442 route declarations across `construction_main.py`, `main.py`, and `enrich_api.py`; 96 templates with 191 forms, 465 anchors, 301 buttons, and 407 inputs; 38 background-thread/task hooks across 13 Python files. These counts are discovery aids, not proof every flow has been traced.
+- The standalone quote-engine deployment status is still unknown. Its Compose configuration publishes port 8005 and its admin/detail routes remain unauthenticated; unchanged per the owner's decision to record this as a blocker.
+
+### Validation and remaining work
+- Full pytest rerun using a writable temporary directory: 1,440 passed, 66 skipped, 53 errors, 43 warnings. The 26 `test_leads_pipeline.py` errors could not connect to local PostgreSQL on port 5432; the 27 `test_ledger.py` errors could not run the required `dropdb`/`createdb` tools. The full suite is not green.
+- No local PostgreSQL service/client tools were available. The broader route-by-route and UI-to-backend chain audit remains incomplete; no claim is made that every route or flow was reviewed.
+- No commit, push, PR, production access, deployment, or live external call occurred. The requested PR is blocked by the required full-suite gate.
+
+## 2026-12-15 - System audit continuation: materials and quote flows
+
+### Changes
+- Validated material lists at the service boundary: JSON-array/object shape, a 300-item cap, bounded text fields, and finite whole-number quantities from 1 to 10,000. The public price route no longer silently discards malformed list entries.
+- Fixed the materials submission chain: requires a valid email or phone, rejects invalid supplied phone/email values, returns 503 when lead capture is disabled or the primary lead write fails, and therefore lets the browser retain the selection for retry.
+- Escaped catalog/local-storage values before inserting them into the materials-picker DOM and safely resets malformed local-storage values.
+- Bounded photo reads, included square footage in the vision-quote cache key, removed a duplicate client-IP helper that overrode the shared helper, and rate-limited the paid address-estimate path before provider lookup. The live proxy trust chain for forwarded client-IP headers remains unverified.
+- Validated embed-quote email before property lookup and removed submitted addresses/raw provider detail from RentCast failure logs.
+- Updated deposit-link tests to configure a test signing secret after the production-code fallback was removed.
+
+### Validation and remaining work
+- Focused route/auth/property/template suites passed: 144 tests; the deposit/auth follow-up passed 70 tests. Vision quote checks passed 56 cases, and the construction template JavaScript parser passed with UTF-8 mode enabled.
+- Final full-suite run: 1,479 passed, 66 skipped, 43 warnings, and 53 errors. The 26 lead-pipeline errors require a local PostgreSQL service on port 5432; the 27 ledger errors require `dropdb`/`createdb`. Those services/tools are unavailable here, so the mandatory full-suite gate remains blocked.
+- Changed Python files compile and `git diff --check` passes. Targeted pyflakes reports no undefined names or syntax errors; existing unused-import/variable warnings remain. Construction/Broom brand check is clean.
+- Local Uvicorn smoke (lifespan disabled): `/quote`, `/api/materials-picker/quote`, and `/embed/quote` returned 200; `/health` returned 503 because no local database is running. The server was stopped; no production host or external service was accessed.
+- Full route-to-frontend tracing remains incomplete. The quote-engine sidecar and `/api/webhooks/leads` caller-auth requirements remain unresolved; the client-IP proxy trust chain also needs verification. No commit, push, PR, or deployment was made because the audit and mandatory gate are incomplete.
+
+## 2026-12-15 - Full-suite gate remediation check
+
+- Confirmed this Windows host has no PostgreSQL server or client tools; Docker is also unavailable. `winget` lists the official PostgreSQL 17 installer.
+- The official Windows installer requires administrator access and a PostgreSQL service-account password. No privileged installation was attempted, and no credentials were requested or stored.
+- To unlock the suite, install PostgreSQL with command-line tools and configure a local disposable database `bz_leads_test`; the test DB role must also be able to create and drop `bz_ledger_test`. Never use production or any database containing real data.
+- On Windows, run pytest with `PYTHONUTF8=1` to avoid unrelated default-code-page failures in file-reading tests. The latest UTF-8 full run had 1,479 passed, 66 skipped, 43 warnings, and 53 setup errors.
+- No commit, push, PR, or deployment was made.
+
+## 2026-12-15 - System audit continuation: quote and webhook security
+
+### Changes
+- Added quote-scoped, expiring HMAC access tokens and enforced admin/customer access boundaries on quote details, photos, uploads, analysis, scheduling, acceptance, and deposit instructions. Scheduling and payment instructions now require a priced quote.
+- Secured Cal booking callbacks with raw-body HMAC verification, mapped the documented payload fields, linked bookings using the signed quote reference, and made repeated deliveries idempotent by Cal booking UID.
+- Secured the lead webhook with timestamped HMAC-SHA256 verification and a 1 MiB request cap. Forwarded client IPs are ignored unless the direct peer is in configured trusted proxy CIDRs.
+- Removed host port publication for the quote-engine sidecar and updated the quote flow, runtime configuration examples, and security documentation.
+- Fixed Starlette template-response compatibility found by the security tests.
+
+### Validation and remaining work
+- Targeted quote, webhook, regression, template, and site tests: 89 passed, 11 deprecation warnings. Changed Python files compiled successfully, and `git diff --check` passed after removing trailing spaces from modified template lines.
+- The latest full-suite result remains 1,479 passed, 66 skipped, 53 setup errors, and 43 warnings because local PostgreSQL and its CLI tools are unavailable. The mandatory full-suite gate is not satisfied.
+- Production sidecar topology, Cal configuration, and trusted proxy CIDRs are unverified. Do not deploy until the required secrets/configuration and network topology are confirmed and the full quality gate passes.
+- The broader route-to-frontend/background-job audit remains incomplete. No commit, push, PR, production access, or deployment was made.
 

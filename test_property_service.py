@@ -121,6 +121,27 @@ def test_empty_result_is_counted(monkeypatch):
     assert calls_this_month(conn) == 1
 
 
+def test_lookup_failure_logs_do_not_include_address_or_provider_detail(
+        monkeypatch, capfd):
+    address = "123 Main St, City, VA 23456"
+    monkeypatch.setattr(ps, "_cache_get", lambda key: None)
+    monkeypatch.setattr(ps, "lookup_property_regional", None)
+    monkeypatch.setattr(ps, "_check_skiptrace_cache", lambda address, key: None)
+    monkeypatch.setattr(ps, "is_configured", lambda: True)
+    monkeypatch.setattr(ps, "budget_allows", lambda count: True)
+    monkeypatch.setattr(ps, "charge_call", lambda count: None)
+
+    def fail_lookup(value):
+        raise ps.RentCastError(f"upstream failure for {value}", reached_api=True)
+
+    monkeypatch.setattr(ps, "_api_call", fail_lookup)
+    assert ps.lookup_address(address) is None
+    output = capfd.readouterr().out
+    assert "RentCast lookup failed (RentCastError)" in output
+    assert address not in output
+    assert "upstream failure" not in output
+
+
 def test_http_error_is_counted(monkeypatch):
     """A 429 means the quota is already blown -- not that this call was free."""
     conn = _use_fake_db(monkeypatch)

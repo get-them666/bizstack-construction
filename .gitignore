@@ -10,6 +10,8 @@ __pycache__/
 .env
 .env.*
 !.env.example
+BuildStackBuisnessLLC/key.pem
+BuildStackBuisnessLLC/cert.pem
 
 # --- agent harness-local (do not ship / do not deploy) ---
 .agents/

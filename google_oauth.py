@@ -206,7 +206,7 @@ def get_valid_access_token(service: str, user_email: str) -> Optional[str]:
         )
         return new_tokens["access_token"]
     except Exception as e:
-        print(f"[GOOGLE OAUTH] Token refresh failed for {user_email}: {e}")
+        print(f"[GOOGLE OAUTH] Token refresh failed ({type(e).__name__})")
         return None
 
 
@@ -232,6 +232,8 @@ def handle_google_callback(service: str, code: str, state: Optional[str] = None)
     token_data = exchange_code_for_tokens(service, code)
     access_token = token_data["access_token"]
     user_info = get_user_info(service, access_token)
+    if user_info.get("email_verified") is not True:
+        raise ValueError("Google account email is not verified")
     user_email = user_info.get("email", "").lower()
     user_id = user_info.get("sub")
     save_google_tokens(

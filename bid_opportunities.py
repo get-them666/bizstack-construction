@@ -378,8 +378,24 @@ def upsert_from_webhook(conn, payload: dict, company: str = "construction") -> d
                 "error": "payload must be an object"}
 
     fields = {k: payload[k] for k in _WEBHOOK_FIELDS if k in payload}
+    string_limits = {
+        "name": 255, "owner": 255, "contact_name": 255,
+        "contact_email": 255, "contact_phone": 50, "reference": 120,
+        "role": 20, "trade": 120, "location": 255,
+    }
+    for field, limit in string_limits.items():
+        value = fields.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return {"id": None, "created": False, "status_kept": None,
+                    "error": f"{field} must be a string"}
+        fields[field] = value.strip()
+        if len(fields[field]) > limit:
+            return {"id": None, "created": False, "status_kept": None,
+                    "error": f"{field} is too long"}
 
-    name = str(fields.get("name", "")).strip()
+    name = fields.get("name", "")
     if not name:
         return {"id": None, "created": False, "status_kept": None, "error": "name is required"}
 
@@ -407,6 +423,7 @@ def upsert_from_webhook(conn, payload: dict, company: str = "construction") -> d
         "trade": str(fields.get("trade", "") or "").strip(),
         "location": str(fields.get("location", "") or "").strip(),
         "notes": str(fields.get("notes", "") or "").strip(),
+        "external_url": str(fields.get("external_url", "") or "").strip(),
     }
 
     cols = list(vals) + ["due_date", "bid_amount", "status", "company"]
