@@ -4699,3 +4699,16 @@ SIGNALWIRE_* all set ✓
 - Production sidecar topology, Cal configuration, and trusted proxy CIDRs are unverified. Do not deploy until the required secrets/configuration and network topology are confirmed and the full quality gate passes.
 - The broader route-to-frontend/background-job audit remains incomplete. No commit, push, PR, production access, or deployment was made.
 
+## 2026-12-15 - System audit continuation: full suite gate
+
+### Changes
+- Preserved caller-supplied `created_at` in the lead intake extra-field allowlist after the full suite exposed that it was being dropped.
+- Updated the ledger test connection URL to honor `PGUSER`, `PGHOST`, and `PGPORT`, enabling its disposable database tests to use a non-default local port.
+
+### Validation and remaining work
+- Full pytest suite: 1,550 passed, 60 skipped, 55 warnings. It ran against a temporary PostgreSQL 17 cluster on port 55432 with an isolated pytest temp directory; the cluster was stopped and removed. The installed PostgreSQL service and production database were not used.
+- Targeted lead-pipeline, ledger, and deposit-atomicity tests: 68 passed. Required template/site group: 13 passed.
+- Changed Python files compiled. Pyflakes scanned the required Python groups with 157 findings and no undefined-name or syntax errors. `git diff --check` and the construction-brand check passed.
+- Read-only production `/health` returned `{"status":"ok"}`. No production write or deployment occurred.
+- The broad route-to-frontend/background-job trace remains incomplete. Production sidecar topology, Cal configuration, and trusted proxy CIDRs remain unverified.
+
