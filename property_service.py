@@ -467,10 +467,10 @@ def lookup_address(address: str):
         reached_api = True
     except RentCastError as exc:
         reached_api = exc.reached_api
-        print(f"❌ RentCast lookup failed for {addr!r}: {exc.message}")
+        print(f"❌ RentCast lookup failed ({type(exc).__name__})")
         return None
-    except Exception as e:
-        print(f"❌ RentCast lookup failed for {addr!r}: {type(e).__name__}: {e}")
+    except Exception as exc:
+        print(f"❌ RentCast lookup failed ({type(exc).__name__})")
         return None
     finally:
         if reached_api and budget_ok:

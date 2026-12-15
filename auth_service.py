@@ -75,8 +75,21 @@ WORKER_FEATURES = {
 }
 
 
+def secret_configured() -> bool:
+    return any(
+        (os.getenv(name) or "").strip()
+        for name in ("SESSION_COOKIE_SECRET", "APP_SECRET", "SECRET_KEY")
+    )
+
+
 def _secret() -> bytes:
-    return (os.getenv("SESSION_COOKIE_SECRET") or os.getenv("APP_SECRET") or os.getenv("SECRET_KEY") or "dev-insecure-secret").encode()
+    for name in ("SESSION_COOKIE_SECRET", "APP_SECRET", "SECRET_KEY"):
+        value = (os.getenv(name) or "").strip()
+        if value:
+            return value.encode()
+    raise RuntimeError(
+        "SESSION_COOKIE_SECRET, APP_SECRET, or SECRET_KEY is not configured"
+    )
 
 
 def _b64e(raw: bytes) -> str:
@@ -97,7 +110,10 @@ def verify_token(token: str):
     if not token or "." not in token:
         return None
     body, sig = token.rsplit(".", 1)
-    expected = _b64e(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
+    try:
+        expected = _b64e(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
+    except RuntimeError:
+        return None
     if not hmac.compare_digest(sig, expected):
         return None
     try:

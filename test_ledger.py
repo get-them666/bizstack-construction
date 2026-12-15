@@ -22,7 +22,10 @@ from pytest import importorskip
 psycopg = pytest.importorskip("psycopg")
 
 DB = os.getenv("LEDGER_TEST_DB", "bz_ledger_test")
-URL = f"postgresql://{os.getenv('USER', 'postgres')}@localhost:5432/{DB}"
+URL = (
+    f"postgresql://{os.getenv('PGUSER', os.getenv('USER', 'postgres'))}"
+    f"@{os.getenv('PGHOST', 'localhost')}:{os.getenv('PGPORT', '5432')}/{DB}"
+)
 
 ledger = pytest.importorskip("ledger")
 bridge = importorskip("ledger_bridge")

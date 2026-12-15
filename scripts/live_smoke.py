@@ -226,28 +226,38 @@ def main() -> int:
     check("branded 404", "/this-page-does-not-exist", 404,
           contains="Page not found")
     check("robots", "/robots.txt", 200, contains="Sitemap:")
-    check("voice.swml", "/voice.swml", 200, method="POST",
-          data=b"CallSid=smoke&From=%2B12525550100&To=%2B17578469275",
-          headers={"Content-Type": "application/x-www-form-urlencoded"})
+    inbound_secret = (os.getenv("INBOUND_WEBHOOK_SECRET") or "").strip()
+    if not inbound_secret:
+        failures.append("voice.swml requires INBOUND_WEBHOOK_SECRET in the smoke environment")
+        print("[FAIL] voice.swml authorization secret unavailable")
+    else:
+        voice_headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Inbound-Secret": inbound_secret,
+        }
+        check("voice.swml", "/voice.swml", 200, method="POST",
+              data=b"CallSid=smoke&From=%2B12525550100&To=%2B17578469275",
+              headers=voice_headers)
 
-    # The SWML body must contain answer + ai/dial/connect.
-    status, _, swml = request(
-        "/voice.swml", method="POST",
-        data=b"CallSid=smoke&From=%2B12525550100&To=%2B17578469275",
-        headers={"Content-Type": "application/x-www-form-urlencoded"})
-    try:
-        doc = json.loads(swml)
-        steps = [list(step)[0] for step in doc["sections"]["main"]]
-        ok = "answer" in steps and any(s in steps for s in ("ai", "dial", "connect"))
-        if ok:
-            passes += 1
-            print(f"[PASS] voice.swml structure ({steps})")
-        else:
-            failures.append(f"voice.swml structure: {steps}")
-            print(f"[FAIL] voice.swml structure ({steps})")
-    except Exception as exc:  # noqa: BLE001
-        failures.append(f"voice.swml JSON: {exc}")
-        print(f"[FAIL] voice.swml JSON ({exc})")
+        # The SWML body must contain answer + ai/dial/connect.
+        status, _, swml = request(
+            "/voice.swml", method="POST",
+            data=b"CallSid=smoke&From=%2B12525550100&To=%2B17578469275",
+            headers=voice_headers)
+        try:
+            doc = json.loads(swml)
+            steps = [list(step)[0] for step in doc["sections"]["main"]]
+            ok = status == 200 and "answer" in steps and any(
+                s in steps for s in ("ai", "dial", "connect"))
+            if ok:
+                passes += 1
+                print(f"[PASS] voice.swml structure ({steps})")
+            else:
+                failures.append(f"voice.swml structure: HTTP {status}, steps {steps}")
+                print(f"[FAIL] voice.swml structure (HTTP {status}, steps {steps})")
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"voice.swml JSON: {exc}")
+            print(f"[FAIL] voice.swml JSON ({exc})")
 
     # Sitemap and every URL in it.
     status, _, sitemap = request("/sitemap.xml")

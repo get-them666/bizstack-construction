@@ -307,7 +307,7 @@ def call_url(crew_id: int, for_date=None) -> str:
 def sms_text(crew_name: str, crew_id: int, count: int, for_date=None) -> str:
     """The message that actually gets a list opened: short, dated, one link."""
     day = for_date or _dt.date.today()
-    when = "today" if day == _dt.date.today() else day.strftime("%a %b %-d")
+    when = "today" if day == _dt.date.today() else f"{day.strftime('%a %b')} {day.day}"
     first = (crew_name or "").split()[0] or "there"
     return (f"{first}, your {when} call list is ready - {count} people to ring, "
             f"hottest first. Tap to call and log each one: {call_url(crew_id, day)}")

@@ -140,7 +140,7 @@
             name: "{{ customer_name or '' }}",
             email: "{{ customer_email or '' }}",
             {% if quote_id %}
-            notes: "Quote #{{ quote_id }} | {{ property_address }} | ZIP: {{ zip_code }} | {{ square_footage }} sqft" + 
+            notes: "Quote #{{ quote_id }} | QREF:{{ access_token }} | {{ property_address }} | ZIP: {{ zip_code }} | {{ square_footage }} sqft" +
                    {% if brand == 'construction' %}
                    " | Project: {{ project_type or 'N/A' }} | Tier: {{ finish_tier or 'standard' }}"
                    {% else %}

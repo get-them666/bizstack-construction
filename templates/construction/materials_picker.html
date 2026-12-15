@@ -136,7 +136,10 @@
 (function () {
     var KEY = 'bs_matlist';
     var list = [];
-    try { list = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { list = []; }
+    try {
+        var saved = JSON.parse(localStorage.getItem(KEY) || '[]');
+        list = Array.isArray(saved) ? saved : [];
+    } catch (e) { list = []; }
 
     function save() {
         try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) {}
@@ -147,6 +150,12 @@
 
     function money(c) { return '$' + (c / 100).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
 
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
     function render() {
         var el = document.getElementById('lines');
         if (!list.length) { el.innerHTML = '<p class="text-sm text-slate-500">Nothing picked yet.</p>'; return; }
@@ -156,12 +165,12 @@
             if (ext) sub += ext;
             return '<div class="border border-slate-200 rounded-lg p-3">' +
                 '<div class="flex justify-between gap-2">' +
-                '<p class="text-sm font-semibold text-slate-900 flex-1">' + (it.description || it.item_number) + '</p>' +
+                '<p class="text-sm font-semibold text-slate-900 flex-1">' + esc(it.description || it.item_number) + '</p>' +
                 '<button class="rm text-slate-400 hover:text-rose-600" data-i="' + i + '">&times;</button></div>' +
                 '<div class="flex items-center justify-between mt-2">' +
                 '<div class="flex items-center gap-2">' +
                 '<button class="dec w-6 h-6 rounded border border-slate-300 text-sm" data-i="' + i + '">−</button>' +
-                '<span class="text-sm font-bold w-6 text-center">' + (it.qty || 1) + '</span>' +
+                '<span class="text-sm font-bold w-6 text-center">' + esc(it.qty || 1) + '</span>' +
                 '<button class="inc w-6 h-6 rounded border border-slate-300 text-sm" data-i="' + i + '">+</button>' +
                 '</div>' +
                 '<span class="text-sm font-bold text-slate-900">' + (ext ? money(ext) : 'on request') + '</span>' +

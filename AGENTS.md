@@ -147,6 +147,8 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
 - Prefer read-only probes. If a write is unavoidable, use a dedicated record you can delete and clean it up immediately; document it in `SESSIONS.md`.
 - Schema changes are additive and idempotent only. Never drop/rename columns or tables without explicit owner approval and a backup.
 - Treat customer emails, phone numbers, addresses, bank details, and call transcripts as PII. Redact them from logs and reports.
+- Public estimate endpoints that can trigger paid providers must throttle before lookup; cache keys must include every input that changes the estimate.
+- Never log customer/property addresses or raw upstream exception details. Public forms must return a non-2xx response when the primary write fails so the client can retain and retry its input.
 
 ---
 
@@ -233,5 +235,13 @@ If any check fails, treat the deploy as failed: fix before declaring success, or
   the 10 in minimum tread depth, field-measurement flags before door ordering, 10%
   material waste, 25% material O&P, and all published scope exclusions stay as they
   are. A code check that cannot be met stops the job and goes back to the homeowner.
+
+## 13. Quote and webhook security
+
+- Customer quote access must be scoped to one quote and time-limited; never expose quote photos or personal details through an unauthenticated ID.
+- Admin quote operations require admin authentication. Customer upload, analysis, scheduling, acceptance, and payment-instruction routes require a valid quote-scoped access token; do not allow scheduling or payment instructions for an unpriced quote.
+- Verify webhook signatures against the raw request body before processing. Cal callbacks use `CALCOM_WEBHOOK_SECRET`; lead callbacks use a strong `LEADS_WEBHOOK_SECRET` with timestamped HMAC-SHA256. Missing or weak secrets fail closed.
+- Do not trust `X-Forwarded-For` unless the direct peer belongs to explicitly configured `TRUSTED_PROXY_CIDRS`; walk trusted proxy chains from the nearest peer outward.
+- The quote-engine sidecar must not publish a host port. Confirm the production reverse-proxy/network topology and required runtime secrets before deployment.
 
 

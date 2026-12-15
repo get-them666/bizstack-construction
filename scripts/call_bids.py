@@ -23,6 +23,7 @@ from psycopg.rows import dict_row
 import outbound_campaign
 import signalwire_service
 import suppression
+from services.webhook_auth import add_inbound_webhook_secret
 
 OPEN_STATUSES = ("sent", "submitted", "shortlist")
 
@@ -95,7 +96,14 @@ def main(argv=None) -> int:
                 "name": row.get("contact_name") or "",
                 "topic": f"the bid for {row['name']}",
             })
-            sid = wire.create_ai_outbound_call(to, f"{base}/comms/outbound-voice.swml?{query}")
+            try:
+                swml_url = add_inbound_webhook_secret(
+                    f"{base}/comms/outbound-voice.swml?{query}"
+                )
+            except RuntimeError as exc:
+                skipped.append({**label, "reason": str(exc)})
+                continue
+            sid = wire.create_ai_outbound_call(to, swml_url)
             if not sid:
                 skipped.append({**label, "reason": "carrier did not accept the call"})
                 continue

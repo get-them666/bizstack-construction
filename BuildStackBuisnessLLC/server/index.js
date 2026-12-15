@@ -42,9 +42,15 @@ expressApp.get('/', function (req, res) {
   res.redirect('/app');
 });
 
+var tlsKeyPath = process.env.ZOHO_WIDGET_TLS_KEY_PATH;
+var tlsCertPath = process.env.ZOHO_WIDGET_TLS_CERT_PATH;
+if (!tlsKeyPath || !tlsCertPath) {
+  throw new Error('ZOHO_WIDGET_TLS_KEY_PATH and ZOHO_WIDGET_TLS_CERT_PATH must point to a matching certificate pair');
+}
+
 var options = {
-  key: fs.readFileSync('./key.pem'),
-  cert: fs.readFileSync('./cert.pem')
+  key: fs.readFileSync(path.resolve(tlsKeyPath)),
+  cert: fs.readFileSync(path.resolve(tlsCertPath))
 };
 
 https.createServer(options, expressApp).listen(port, function () {

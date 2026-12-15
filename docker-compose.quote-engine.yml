@@ -11,8 +11,8 @@ services:
       dockerfile: Dockerfile.quote-engine
     container_name: quote-engine
     restart: unless-stopped
-    ports:
-      - "8005:8000"  # External port 8005 → internal 8000
+    expose:
+      - "8000"
     env_file:
       - quote-engine.env
     environment:
@@ -50,25 +50,8 @@ services:
     networks:
       - bizstack-net
   
-  # ─── Nginx Reverse Proxy (extends existing) ───────────────────────────────
-  # The quote engine routes are proxied through the main nginx configuration
-  # Add these location blocks to your existing nginx.conf:
-  #
-  # location /instant-quote { proxy_pass http://quote-engine:8000; }
-  # location /schedule      { proxy_pass http://quote-engine:8000; }
-  # location /deposit-instructions { proxy_pass http://quote-engine:8000; }
-  # location /review        { proxy_pass http://quote-engine:8000; }
-  # location /areas/        { proxy_pass http://quote-engine:8000; }
-  # location /api/quote     { proxy_pass http://quote-engine:8000; }
-  # location /api/quotes    { proxy_pass http://quote-engine:8000; }
-  # location /api/photo     { proxy_pass http://quote-engine:8000; }
-  # location /api/reviews   { proxy_pass http://quote-engine:8000; }
-  # location /webhooks/cal  { proxy_pass http://quote-engine:8000; }
-  # location /admin/quotes  { proxy_pass http://quote-engine:8000; }
-  # location /admin/pricing { proxy_pass http://quote-engine:8000; }
-  # location /admin/marketing { proxy_pass http://quote-engine:8000; }
-  # location /sitemap.xml   { proxy_pass http://quote-engine:8000; }
-  # location /robots.txt    { proxy_pass http://quote-engine:8000; }
+  # Caddy on bizstack-net should proxy to quote-engine:8000.
+  # The service is intentionally not published on a host port.
 
 volumes:
   quote-db-data:

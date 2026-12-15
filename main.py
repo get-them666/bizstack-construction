@@ -1,13 +1,18 @@
 """Main FastAPI application for Real-Time Quote Engine & Scheduling."""
 from __future__ import annotations
 
+import hmac
+import inspect
+import json
 import os
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Depends, Request
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
@@ -25,6 +30,14 @@ from schemas import (
 from services import vision_analyzer, pricing_engine
 from services.pricing_engine import DEFAULT_PRICING_RULES
 from services import email_service
+from services.quote_uploads import quote_photo_storage_filename
+from services.quote_access import (
+    create_quote_access_token,
+    quote_id_from_access_token,
+    quote_access_secret_configured,
+    verify_quote_access_token,
+)
+from services.webhook_auth import verify_hmac_sha256_signature
 from services.local_seo import CITY_PAGES, get_city_page, get_all_city_slugs, build_json_ld_schema
 
 # ─── Configuration ───────────────────────────────────────────────────────────
@@ -51,6 +64,9 @@ YELP_REVIEW_URL = os.getenv("YELP_REVIEW_URL", "https://www.yelp.com/biz/broom-s
 
 # Base URL for email links
 BASE_URL = os.getenv("BASE_URL", "https://bizstackperks.com")
+CONSTRUCTION_BASE_URL = os.getenv(
+    "CONSTRUCTION_BASE_URL", "https://construction.bizstackperks.com"
+)
 
 # Create upload directory
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -71,6 +87,57 @@ app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
 # Jinja2 templates
 templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
+admin_security = HTTPBasic(auto_error=False)
+_TEMPLATE_RESPONSE_HAS_REQUEST = (
+    "request" in inspect.signature(templates.TemplateResponse).parameters
+)
+
+
+def render_template(request: Request, name: str, context: dict):
+    context = {**context, "request": request}
+    if _TEMPLATE_RESPONSE_HAS_REQUEST:
+        return templates.TemplateResponse(
+            request=request,
+            name=name,
+            context=context,
+        )
+    return templates.TemplateResponse(name, context)
+
+
+def require_admin(
+    request: Request,
+    credentials: Optional[HTTPBasicCredentials] = Depends(admin_security),
+):
+    username = os.getenv("QUOTE_ENGINE_ADMIN_USERNAME", "").strip()
+    password = os.getenv("QUOTE_ENGINE_ADMIN_PASSWORD", "")
+    if not username or not password:
+        raise HTTPException(status_code=503, detail="Quote-engine admin auth is not configured")
+    if (
+        credentials is None
+        or not hmac.compare_digest(
+            credentials.username.encode("utf-8"), username.encode("utf-8")
+        )
+        or not hmac.compare_digest(
+            credentials.password.encode("utf-8"), password.encode("utf-8")
+        )
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid admin credentials",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        origin = request.headers.get("origin")
+        host = request.headers.get("host", "").casefold()
+        if origin and urlsplit(origin).netloc.casefold() != host:
+            raise HTTPException(status_code=403, detail="Cross-origin admin request denied")
+
+
+def require_quote_access(quote_id: int, token: Optional[str]) -> None:
+    if not quote_access_secret_configured():
+        raise HTTPException(status_code=503, detail="Quote access is not configured")
+    if not verify_quote_access_token(token or "", quote_id):
+        raise HTTPException(status_code=403, detail="Quote access denied")
 
 
 def get_db():
@@ -87,10 +154,7 @@ def get_db():
 @app.get("/instant-quote", response_class=HTMLResponse)
 async def quote_form_page(request: Request, brand: str = "construction"):
     """Display the quote submission form."""
-    return templates.TemplateResponse(
-        "quote_form.html",
-        {"request": request, "brand": brand}
-    )
+    return render_template(request, "quote_form.html", {"brand": brand})
 
 
 @app.post("/api/quote/submit")
@@ -109,21 +173,31 @@ async def submit_quote(
     bedrooms: Optional[int] = Form(None),
     bathrooms: Optional[int] = Form(None),
     service_type: Optional[str] = Form(None),
-    add_ons: Optional[str] = Form(None),  # JSON string
+    add_ons: Optional[List[str]] = Form(None),
     # Notes
     customer_notes: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
     """Submit a new quote request."""
+    if not quote_access_secret_configured():
+        raise HTTPException(status_code=503, detail="Quote access is not configured")
     
-    # Parse add_ons JSON if provided
-    parsed_add_ons = None
-    if add_ons:
-        try:
-            import json
-            parsed_add_ons = json.loads(add_ons)
-        except Exception:
-            parsed_add_ons = None
+    import json
+    parsed_add_ons = []
+    for add_on in add_ons or []:
+        if add_on.lstrip().startswith("["):
+            try:
+                decoded_add_ons = json.loads(add_on)
+            except json.JSONDecodeError:
+                raise HTTPException(status_code=400, detail="add_ons must be a list of strings")
+            if not isinstance(decoded_add_ons, list) or any(
+                not isinstance(item, str) for item in decoded_add_ons
+            ):
+                raise HTTPException(status_code=400, detail="add_ons must be a list of strings")
+            parsed_add_ons.extend(decoded_add_ons)
+        else:
+            parsed_add_ons.append(add_on)
+    parsed_add_ons = list(dict.fromkeys(parsed_add_ons)) or None
     
     # Create quote record
     quote = Quote(
@@ -148,10 +222,12 @@ async def submit_quote(
     db.add(quote)
     db.commit()
     db.refresh(quote)
+    access_token = create_quote_access_token(quote.id)
     
     return JSONResponse({
         "success": True,
         "quote_id": quote.id,
+        "access_token": access_token,
         "message": "Quote submitted. Please upload photos next.",
     })
 
@@ -160,9 +236,11 @@ async def submit_quote(
 async def upload_photos(
     quote_id: int,
     photos: List[UploadFile] = File(...),
+    access_token: Optional[str] = Header(None, alias="X-Quote-Access-Token"),
     db: Session = Depends(get_db),
 ):
     """Upload photos for quote analysis."""
+    require_quote_access(quote_id, access_token)
     
     # Verify quote exists
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
@@ -172,9 +250,7 @@ async def upload_photos(
     # Save photos
     photo_paths = []
     for photo in photos:
-        # Generate unique filename
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{timestamp}_{photo.filename}"
+        filename = quote_photo_storage_filename(photo.filename)
         file_path = UPLOAD_DIR / str(quote_id) / filename
         file_path.parent.mkdir(parents=True, exist_ok=True)
         
@@ -207,9 +283,11 @@ async def upload_photos(
 async def analyze_quote(
     quote_id: int,
     provider: str = "gemini",
+    access_token: Optional[str] = Header(None, alias="X-Quote-Access-Token"),
     db: Session = Depends(get_db),
 ):
     """Run AI vision analysis on uploaded photos."""
+    require_quote_access(quote_id, access_token)
     
     # Get quote and photos
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
@@ -247,6 +325,7 @@ async def analyze_quote(
             processing_time_seconds=result.processing_time_seconds,
         )
         db.add(analysis)
+        db.flush()
         
         # Update quote
         quote.vision_analysis_id = analysis.id
@@ -312,43 +391,112 @@ async def analyze_quote(
 
 @app.post("/webhooks/cal")
 async def cal_webhook(request: Request, db: Session = Depends(get_db)):
-    """Receive booking webhooks from Cal.com or Easy!Appointments."""
-    
-    payload = await request.json()
-    
-    # Extract booking details
-    event_type = payload.get("type")
+    """Receive signed booking webhooks from Cal.com."""
+    raw_body = await request.body()
+    if len(raw_body) > 1_048_576:
+        raise HTTPException(status_code=413, detail="Webhook body is too large")
+    if not CALCOM_WEBHOOK_SECRET:
+        raise HTTPException(status_code=503, detail="Cal.com webhook is not configured")
+    if not verify_hmac_sha256_signature(
+        CALCOM_WEBHOOK_SECRET,
+        raw_body,
+        request.headers.get("X-Cal-Signature-256", ""),
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    try:
+        payload = json.loads(raw_body)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Webhook body must be valid JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Webhook body must be an object")
+
+    event_type = payload.get("triggerEvent") or payload.get("type")
     if event_type != "BOOKING_CREATED":
         return JSONResponse({"status": "ignored"})
-    
-    booking = payload.get("payload", {}).get("event", {})
-    
-    # Create appointment record
+
+    booking = payload.get("payload")
+    if not isinstance(booking, dict):
+        raise HTTPException(status_code=400, detail="Booking payload is missing")
+    if isinstance(booking.get("event"), dict):
+        booking = booking["event"]
+
+    if not booking.get("startTime") or not booking.get("endTime"):
+        raise HTTPException(status_code=400, detail="Booking start and end times are required")
+    try:
+        start_time = datetime.fromisoformat(str(booking["startTime"]).replace("Z", "+00:00"))
+        end_time = datetime.fromisoformat(str(booking["endTime"]).replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Booking times must be ISO-8601")
+    if end_time <= start_time:
+        raise HTTPException(status_code=400, detail="Booking end must follow start")
+
+    responses = booking.get("responses")
+    responses = responses if isinstance(responses, dict) else {}
+
+    def response_value(name):
+        value = responses.get(name)
+        return value.get("value", "") if isinstance(value, dict) else ""
+
+    if not quote_access_secret_configured():
+        raise HTTPException(status_code=503, detail="Quote access is not configured")
+    notes = response_value("notes") or booking.get("additionalNotes", "")
+    access_token = ""
+    if isinstance(notes, str):
+        for field in notes.split():
+            if field.startswith("QREF:"):
+                access_token = field[len("QREF:"):]
+                break
+    quote_id = quote_id_from_access_token(access_token)
+    if quote_id is None:
+        raise HTTPException(status_code=400, detail="Booking must include a valid quote reference")
+
+    external_id = booking.get("uid")
+    external_id = str(external_id) if external_id not in (None, "") else None
+    if not external_id:
+        raise HTTPException(status_code=400, detail="Booking uid is required")
+    if external_id and db.query(ScheduledAppointment).filter(
+        ScheduledAppointment.external_id == external_id
+    ).first():
+        return JSONResponse({"status": "duplicate"})
+
+    quote = db.query(Quote).filter(Quote.id == quote_id).first()
+    if not quote:
+        raise HTTPException(status_code=404, detail="Quote not found")
+
+    attendees = booking.get("attendees")
+    attendee = attendees[0] if isinstance(attendees, list) and attendees and isinstance(attendees[0], dict) else {}
+
+    video_call_data = booking.get("videoCallData")
+    video_call_data = video_call_data if isinstance(video_call_data, dict) else {}
+    try:
+        duration = int(booking.get("duration") or booking.get("length") or 60)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid booking duration")
+    if duration < 1 or duration > 1440:
+        raise HTTPException(status_code=400, detail="Invalid booking duration")
     appointment = ScheduledAppointment(
-        quote_id=booking.get("metadata", {}).get("quote_id"),
-        appointment_type=booking.get("title", "Consultation"),
-        start_time=datetime.fromisoformat(booking.get("startTime")),
-        end_time=datetime.fromisoformat(booking.get("endTime")),
-        duration_minutes=booking.get("duration", 60),
+        quote_id=quote_id,
+        appointment_type=str(booking.get("title") or "Consultation"),
+        start_time=start_time,
+        end_time=end_time,
+        duration_minutes=duration,
         location_type="on_site",
-        address=booking.get("location", ""),
-        customer_name=booking.get("name", ""),
-        customer_email=booking.get("email", ""),
-        customer_phone=booking.get("phone", ""),
+        address=quote.property_address,
+        customer_name=booking.get("name") or attendee.get("name") or response_value("name"),
+        customer_email=booking.get("email") or attendee.get("email") or response_value("email"),
+        customer_phone=booking.get("phone") or response_value("attendeePhoneNumber"),
         provider="cal_com",
-        external_id=booking.get("uid"),
-        external_url=booking.get("videoCallData", {}).get("url"),
+        external_id=external_id,
+        external_url=video_call_data.get("url"),
     )
     
     db.add(appointment)
+    db.flush()
     
     # Update quote status
-    quote_id = booking.get("metadata", {}).get("quote_id")
-    if quote_id:
-        quote = db.query(Quote).filter(Quote.id == quote_id).first()
-        if quote:
-            quote.appointment_id = appointment.id
-            quote.status = QuoteStatus.BOOKED
+    if quote:
+        quote.appointment_id = appointment.id
+        quote.status = QuoteStatus.BOOKED
     
     db.commit()
     
@@ -357,27 +505,29 @@ async def cal_webhook(request: Request, db: Session = Depends(get_db)):
 
 # ─── Admin Routes ────────────────────────────────────────────────────────────
 
-@app.get("/admin/quotes", response_class=HTMLResponse)
+@app.get(
+    "/admin/quotes",
+    response_class=HTMLResponse,
+    dependencies=[Depends(require_admin)],
+)
 async def admin_quotes_page(request: Request, db: Session = Depends(get_db)):
     """Admin page to view all quotes."""
     quotes = db.query(Quote).order_by(Quote.created_at.desc()).all()
-    return templates.TemplateResponse(
-        "admin/quotes.html",
-        {"request": request, "quotes": quotes}
-    )
+    return render_template(request, "admin/quotes.html", {"quotes": quotes})
 
 
-@app.get("/admin/pricing-rules", response_class=HTMLResponse)
+@app.get(
+    "/admin/pricing-rules",
+    response_class=HTMLResponse,
+    dependencies=[Depends(require_admin)],
+)
 async def admin_pricing_rules_page(request: Request, db: Session = Depends(get_db)):
     """Admin page to edit pricing rules."""
     rules = db.query(PricingRule).order_by(PricingRule.brand, PricingRule.category).all()
-    return templates.TemplateResponse(
-        "admin/pricing_rules.html",
-        {"request": request, "rules": rules}
-    )
+    return render_template(request, "admin/pricing_rules.html", {"rules": rules})
 
 
-@app.post("/admin/pricing-rules")
+@app.post("/admin/pricing-rules", dependencies=[Depends(require_admin)])
 async def update_pricing_rule(
     rule_id: int = Form(...),
     base_amount: float = Form(...),
@@ -402,7 +552,7 @@ async def update_pricing_rule(
 
 # ─── Quote Detail & Photo Serving ─────────────────────────────────────────────
 
-@app.get("/api/quote/{quote_id}/detail")
+@app.get("/api/quote/{quote_id}/detail", dependencies=[Depends(require_admin)])
 async def get_quote_detail(quote_id: int, db: Session = Depends(get_db)):
     """Get full quote details including photos and analysis."""
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
@@ -459,7 +609,7 @@ async def get_quote_detail(quote_id: int, db: Session = Depends(get_db)):
     })
 
 
-@app.get("/api/photo/{photo_id}")
+@app.get("/api/photo/{photo_id}", dependencies=[Depends(require_admin)])
 async def serve_photo(photo_id: int, db: Session = Depends(get_db)):
     """Serve an uploaded photo file."""
     from fastapi.responses import FileResponse
@@ -479,7 +629,7 @@ async def serve_photo(photo_id: int, db: Session = Depends(get_db)):
     )
 
 
-@app.post("/admin/quotes/{quote_id}/approve")
+@app.post("/admin/quotes/{quote_id}/approve", dependencies=[Depends(require_admin)])
 async def approve_quote(quote_id: int, db: Session = Depends(get_db)):
     """Admin approves a quote for sending."""
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
@@ -499,6 +649,7 @@ async def schedule_page(
     request: Request,
     brand: str = "construction",
     quote_id: Optional[int] = None,
+    access_token: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
     """Display Cal.com scheduling widget."""
@@ -508,35 +659,51 @@ async def schedule_page(
         "calcom_construction_slug": CALCOM_CONSTRUCTION_SLUG,
         "calcom_broom_slug": CALCOM_BROOM_SLUG,
     }
-    
-    if quote_id:
-        quote = db.query(Quote).filter(Quote.id == quote_id).first()
-        if quote:
-            context.update({
-                "quote_id": quote.id,
-                "customer_name": quote.customer_name,
-                "customer_email": quote.customer_email,
-                "property_address": quote.property_address,
-                "zip_code": quote.zip_code,
-                "square_footage": quote.square_footage,
-                "project_type": quote.project_type,
-                "finish_tier": quote.finish_tier,
-                "bedrooms": quote.bedrooms,
-                "bathrooms": quote.bathrooms,
-                "service_type": quote.service_type,
-                "final_price": quote.final_price,
-                "quote_type": "conditional_fixed" if quote.brand == "construction" else "instant_guaranteed",
-            })
-    
-    return templates.TemplateResponse("schedule.html", context)
-
-
-@app.get("/deposit-instructions/{quote_id}", response_class=HTMLResponse)
-async def deposit_instructions_page(quote_id: int, request: Request, db: Session = Depends(get_db)):
-    """Display Zelle/ACH deposit instructions after quote acceptance."""
+    if not quote_id or quote_id < 1:
+        raise HTTPException(status_code=400, detail="A quote is required to book")
+    require_quote_access(quote_id, access_token)
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
     if not quote:
         raise HTTPException(status_code=404, detail="Quote not found")
+    if quote.final_price is None:
+        raise HTTPException(status_code=409, detail="Quote is not ready for scheduling")
+    context["brand"] = quote.brand
+    context.update({
+        "access_token": access_token,
+        "quote_id": quote.id,
+        "customer_name": quote.customer_name,
+        "customer_email": quote.customer_email,
+        "property_address": quote.property_address,
+        "zip_code": quote.zip_code,
+        "square_footage": quote.square_footage,
+        "project_type": quote.project_type,
+        "finish_tier": quote.finish_tier,
+        "bedrooms": quote.bedrooms,
+        "bathrooms": quote.bathrooms,
+        "service_type": quote.service_type,
+        "final_price": quote.final_price,
+        "quote_type": "conditional_fixed" if quote.brand == "construction" else "instant_guaranteed",
+    })
+    
+    response = render_template(request, "schedule.html", context)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/deposit-instructions/{quote_id}", response_class=HTMLResponse)
+async def deposit_instructions_page(
+    quote_id: int,
+    request: Request,
+    access_token: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Display Zelle/ACH deposit instructions after quote acceptance."""
+    require_quote_access(quote_id, access_token)
+    quote = db.query(Quote).filter(Quote.id == quote_id).first()
+    if not quote:
+        raise HTTPException(status_code=404, detail="Quote not found")
+    if quote.final_price is None:
+        raise HTTPException(status_code=409, detail="Quote is not ready for payment")
     
     # Calculate deposit amount
     if quote.brand == "construction":
@@ -549,9 +716,9 @@ async def deposit_instructions_page(quote_id: int, request: Request, db: Session
     if quote.adjustments:
         adjustments = quote.adjustments if isinstance(quote.adjustments, list) else []
     
-    return templates.TemplateResponse("deposit_instructions.html", {
-        "request": request,
+    response = render_template(request, "deposit_instructions.html", {
         "quote": quote,
+        "access_token": access_token,
         "deposit_amount": deposit_amount,
         "adjustments": adjustments,
         "zelle_handle": ZELLE_HANDLE,
@@ -559,14 +726,24 @@ async def deposit_instructions_page(quote_id: int, request: Request, db: Session
         "ach_account": ACH_ACCOUNT,
         "bank_name": BANK_NAME,
     })
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.post("/api/quotes/{quote_id}/accept")
-async def accept_quote(quote_id: int, db: Session = Depends(get_db)):
+async def accept_quote(
+    quote_id: int,
+    request: Request,
+    access_token: Optional[str] = Header(None, alias="X-Quote-Access-Token"),
+    db: Session = Depends(get_db),
+):
     """Customer accepts a quote — trigger deposit instructions + email."""
+    require_quote_access(quote_id, access_token or request.query_params.get("access_token"))
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
     if not quote:
         raise HTTPException(status_code=404, detail="Quote not found")
+    if quote.final_price is None:
+        raise HTTPException(status_code=409, detail="Quote is not ready for acceptance")
     
     # Calculate deposit
     if quote.brand == "construction":
@@ -595,7 +772,16 @@ async def accept_quote(quote_id: int, db: Session = Depends(get_db)):
     db.commit()
     
     # Send deposit instructions email
-    schedule_url = f"{BASE_URL}/schedule?brand={quote.brand}&quote_id={quote.id}"
+    access_token = create_quote_access_token(quote.id)
+    base_url = (
+        CONSTRUCTION_BASE_URL
+        if quote.brand == "construction"
+        else BASE_URL
+    ).rstrip("/")
+    schedule_url = (
+        f"{base_url}/schedule?brand={quote.brand}&quote_id={quote.id}"
+        f"&access_token={access_token}"
+    )
     
     await email_service.send_deposit_instructions(
         customer_name=quote.customer_name,
@@ -610,7 +796,7 @@ async def accept_quote(quote_id: int, db: Session = Depends(get_db)):
     
     return JSONResponse({
         "success": True,
-        "redirect_url": f"/deposit-instructions/{quote.id}",
+        "redirect_url": f"/deposit-instructions/{quote.id}?access_token={access_token}",
         "deposit_amount": deposit_amount,
     })
 
@@ -620,8 +806,7 @@ async def accept_quote(quote_id: int, db: Session = Depends(get_db)):
 @app.get("/review", response_class=HTMLResponse)
 async def review_gate_page(request: Request):
     """Display the 5-star review gate."""
-    return templates.TemplateResponse("review_gate.html", {
-        "request": request,
+    return render_template(request, "review_gate.html", {
         "google_review_url": GOOGLE_REVIEW_URL,
         "facebook_review_url": FACEBOOK_REVIEW_URL,
         "yelp_review_url": YELP_REVIEW_URL,
@@ -680,8 +865,7 @@ async def city_landing_page(city_slug: str, request: Request):
     
     schema = build_json_ld_schema(city_data)
     
-    return templates.TemplateResponse("city_landing.html", {
-        "request": request,
+    return render_template(request, "city_landing.html", {
         "city": city_data,
         "schema": schema,
         "all_cities": CITY_PAGES,
@@ -740,17 +924,23 @@ Sitemap: {}/sitemap.xml
 
 # ─── Admin Marketing Routes ─────────────────────────────────────────────────
 
-@app.get("/admin/marketing", response_class=HTMLResponse)
+@app.get(
+    "/admin/marketing",
+    response_class=HTMLResponse,
+    dependencies=[Depends(require_admin)],
+)
 async def admin_marketing_page(request: Request, db: Session = Depends(get_db)):
     """Admin marketing dashboard — social media post generator."""
     posts = db.query(MarketingPost).order_by(MarketingPost.created_at.desc()).limit(50).all()
-    return templates.TemplateResponse("admin/marketing.html", {
-        "request": request,
+    return render_template(request, "admin/marketing.html", {
         "posts": posts,
     })
 
 
-@app.get("/admin/marketing/completed-photos")
+@app.get(
+    "/admin/marketing/completed-photos",
+    dependencies=[Depends(require_admin)],
+)
 async def get_completed_photos(db: Session = Depends(get_db)):
     """Get photos from completed/booked quotes for marketing use."""
     completed_quotes = db.query(Quote).filter(
@@ -770,7 +960,7 @@ async def get_completed_photos(db: Session = Depends(get_db)):
     return JSONResponse({"photos": photo_list})
 
 
-@app.post("/admin/marketing/post")
+@app.post("/admin/marketing/post", dependencies=[Depends(require_admin)])
 async def create_marketing_post(request: Request, db: Session = Depends(get_db)):
     """Create and optionally publish a marketing post."""
     import json
