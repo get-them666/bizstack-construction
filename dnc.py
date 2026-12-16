@@ -57,7 +57,9 @@ def is_dnc_blocked(db, phone, is_inbound_inquiry=False) -> tuple[bool, str]:
     """Return (blocked, reason). Company-scoped (this app's DB)."""
     key = _digits(phone)
     if not key:
-        return False, ""
+        return True, "invalid_phone"
+    if is_notification_sender(phone):
+        return True, "notification_sender"
     ensure_dnc_schema(db)
     with db.cursor() as cur:
         cur.execute("SELECT 1 FROM dnc_opt_outs WHERE phone = %s LIMIT 1;", (key,))
@@ -154,3 +156,62 @@ def import_dnc_file(db, content: bytes, filename: str = "", source: str = "ftc_u
             inserted += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
     db.commit()
     return {"ok": True, "inserted": inserted, "total": len(rows)}
+
+
+def is_notification_sender(phone: str) -> bool:
+    d = _digits(phone)
+    if not d:
+        return True
+    if len(d) < 10:
+        return True
+    toll_free = {"800", "833", "844", "855", "866", "877", "888"}
+    return d[:3] in toll_free
+
+
+def notification_reason(phone: str, body: str) -> str:
+    b = (body or "").lower()
+    if is_notification_sender(phone):
+        return "notification_sender"
+    markers = ["new fave", "new mention", "nextdoor.com/", "yelp.com/"]
+    for m in markers:
+        if m in b:
+            return f"notification:{m}"
+    return ""
+
+
+def extract_nextdoor_mention_url(body: str) -> str:
+    import re
+    m = re.search(r"(https?://(?:www\.)?nextdoor\.com/p/[^\s\"'<>]+)", body or "", re.I)
+    return m.group(1).rstrip(".,)") if m else ""
+
+
+def handle_nextdoor_sms_notification(db, from_phone: str, body: str, company: str) -> dict:
+    """Handle Nextdoor SMS notifications. Returns {handled: bool, action: str}."""
+    d = _digits(from_phone)
+    b = (body or "")
+    bl = b.lower()
+    is_nextdoor_notice = d == "8884059299" or "nextdoor" in bl or "new fave" in bl or "new mention" in bl
+    if not is_nextdoor_notice:
+        return {"handled": False}
+    if "new fave" in bl and "new mention" not in bl:
+        return {"handled": True, "action": "ignored_fave"}
+    url = extract_nextdoor_mention_url(b)
+    if "new mention" in bl or url:
+        ensure_dnc_schema(db)  # harmless; ensures DB usable
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        with db.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO leads (name, phone, email, project_type, address, description, status, company, source, notes)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                ("Nextdoor Mention", "", "", "nextdoor_mention", url or "", b[:1000], "pending_review", company, "nextdoor_mention",
+                 f"[nextdoor mention {now.isoformat()}] {url}\n{b[:800]}"),
+            )
+            row = cur.fetchone()
+            lead_id = row["id"] if isinstance(row, dict) else (row[0] if row else None)
+        db.commit()
+        return {"handled": True, "action": "saved_mention", "lead_id": lead_id, "url": url}
+    # other nextdoor notification
+    return {"handled": True, "action": "ignored_notification"}

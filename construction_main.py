@@ -10735,6 +10735,20 @@ async def inbound_sms_webhook(
     From = form.get("From", "")
     Body = form.get("Body", "")
 
+    # Platform/notification SMS (Nextdoor/Yelp/shortcode/toll-free): never auto-reply.
+    try:
+        import dnc as _dnc
+        nd = _dnc.handle_nextdoor_sms_notification(db, From, Body, "construction")
+        if nd.get("handled"):
+            print(f"[sms] nextdoor notification handled: {nd}", flush=True)
+            return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>', media_type="application/xml")
+        reason = _dnc.notification_reason(From, Body)
+        if reason:
+            print(f"[sms] ignored notification SMS from {From}: {reason}", flush=True)
+            return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>', media_type="application/xml")
+    except Exception as _exc:
+        print(f"[sms] notification filter failed: {_exc}", flush=True)
+
     # STOP / UNSUBSCRIBE: honour it before the bot gets a word in. Every lead
     # with this phone is opted out; the only reply is the confirmation the
     # carriers require.
