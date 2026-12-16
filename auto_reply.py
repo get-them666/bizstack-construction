@@ -1113,6 +1113,23 @@ def ensure_lead_reply(db, company_key, *, name="", phone="", email="", service="
             ok, why = _channel_allowed(db, "text") if cool else (False, cool_why)
             if ok:
                 try:
+                    import dnc
+                    inbound = False
+                    try:
+                        with db.cursor() as _c:
+                            _c.execute("SELECT source FROM leads WHERE id = %s LIMIT 1;", (lead_id,))
+                            _r = _c.fetchone()
+                            _src = ((_r.get("source") if isinstance(_r, dict) else (_r[0] if _r else "")) or "").lower() if _r else ""
+                        inbound = _src in ("website", "web", "nextdoor", "yelp", "inbound-email", "instant_quote", "finance", "contact")
+                    except Exception:
+                        inbound = False
+                    dnc_blocked, dnc_why = dnc.is_dnc_blocked(db, to, is_inbound_inquiry=inbound)
+                except Exception:
+                    dnc_blocked, dnc_why = False, ""
+                if dnc_blocked:
+                    ok, why = False, f"DNC blocked ({dnc_why})"
+            if ok:
+                try:
                     if sw.send_sms(to, msg):
                         # Same contract as email above: True means delivered,
                         # including a delivered send whose bookkeeping failed.
