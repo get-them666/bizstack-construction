@@ -1,10 +1,5 @@
 import csv
 import io
-import json
-import os
-import time
-import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 
 
@@ -54,7 +49,7 @@ def _get_one(cur):
 
 
 def is_dnc_blocked(db, phone, is_inbound_inquiry=False) -> tuple[bool, str]:
-    """Return (blocked, reason). Company-scoped (this app's DB)."""
+    """Return (blocked, reason). Local only: opt-outs + uploaded DNC numbers (company DB)."""
     key = _digits(phone)
     if not key:
         return True, "invalid_phone"
@@ -72,40 +67,7 @@ def is_dnc_blocked(db, phone, is_inbound_inquiry=False) -> tuple[bool, str]:
         cur.execute("SELECT 1 FROM dnc_numbers WHERE phone = %s LIMIT 1;", (key,))
         if _get_one(cur) is not None:
             return True, "dnc_list"
-
-    # Out-of-state/cold outbound only: optional external check when local DNC not found.
-    api_url = (os.getenv("DNC_API_URL", "") or "").strip()
-    api_key = (os.getenv("DNC_API_KEY", "") or "").strip()
-    if not api_url or not api_key:
-        return False, ""
-
-    # US 10-digit number; if area code is local-ish we skip external call (conservative: only call API when configured).
-    # The requirement says "for out-of-state area codes, check the external API once..." 
-    local_area_codes = {a.strip() for a in (os.getenv("DNC_LOCAL_AREA_CODES", "") or "").split(",") if a.strip()}
-    area = key[:3]
-    if local_area_codes and area in local_area_codes:
-        return False, ""
-
-    try:
-        sep = "&" if "?" in api_url else "?"
-        url = f"{api_url}{sep}phone={urllib.parse.quote(_e164(phone) or key)}"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
-        blocked = bool(payload.get("dnc") or payload.get("blocked") or payload.get("listed"))
-        if blocked:
-            with db.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO dnc_numbers (phone, source, checked_at) VALUES (%s, %s, %s) ON CONFLICT (phone) DO UPDATE SET source=EXCLUDED.source, checked_at=EXCLUDED.checked_at;",
-                    (key, "external_api", datetime.now(timezone.utc).replace(tzinfo=None)),
-                )
-            db.commit()
-            return True, "dnc_external"
-        # Cache negative? No: only cache positives per requirement "cache the result in dnc_numbers".
-        return False, ""
-    except Exception:
-        # Fail open on API errors; local DNC/opt-out still enforced.
-        return False, ""
+    return False, ""
 
 
 def record_stop_opt_out(db, phone, company_number="", reason="STOP") -> bool:

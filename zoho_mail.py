@@ -286,6 +286,7 @@ def list_recent(days: int = 7, limit: int = 30) -> list:
             "folder_id": str(m.get("folderId") or ""),
             "account_id": account_id,
             "from": str(m.get("fromAddress") or m.get("sender") or ""),
+            "reply_to": str(m.get("replyToAddress") or m.get("replyTo") or m.get("reply_to") or ""),
             "to": str(m.get("toAddress") or address),
             "subject": str(m.get("subject") or ""),
             "received_ms": received,
@@ -345,7 +346,20 @@ def poll_inbox(db, company_key: str = "construction", mailbox_from: str = "",
         except Exception as exc:
             print(f"[zoho-mail] content fetch failed for {h['id']}: {exc}", flush=True)
             text = h.get("summary") or ""
-        msgs.append({"from": h["from"], "to": h["to"], "subject": h["subject"], "date": h["date"],
+        reply_to = (h.get("reply_to") or "").strip()
+        if not reply_to:
+            try:
+                # Best-effort: some Zoho views omit replyTo; details endpoint may include it.
+                resp = zoho_client.api_request(
+                    "GET",
+                    f"{MAIL_BASE}/accounts/{h['account_id']}/folders/{h['folder_id']}/messages/{h['id']}/details")
+                if resp is not None and resp.status_code == 200:
+                    data = resp.json().get("data") or {}
+                    reply_to = str(data.get("replyToAddress") or data.get("replyTo") or "").strip()
+            except Exception:
+                pass
+        msgs.append({"from": h["from"], "to": h["to"], "reply_to": reply_to,
+                     "subject": h["subject"], "date": h["date"],
                      "text": text, "external_id": ext,
                      "account_id": h["account_id"], "folder_id": h["folder_id"],
                      "message_id": h["id"]})
