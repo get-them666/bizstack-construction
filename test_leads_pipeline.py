@@ -106,7 +106,7 @@ class IntakeTests(PipelineTestCase):
 
 class PlaceholderContactTests(PipelineTestCase):
     def test_an_lead_local_placeholder_email_is_not_reachable(self):
-        # The permit importer / reddit scans write a fake @lead.local mailbox so
+        # The permit importer writes a fake @lead.local mailbox so
         # the NOT NULL email column is never NULL. It must not count as a real
         # contact detail, or those leads would be auto-contacted by the sweep.
         self.assertFalse(lifecycle.is_reachable({"phone": "", "email": "con-permit-abc@lead.local"}))

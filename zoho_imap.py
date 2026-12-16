@@ -49,20 +49,20 @@ def enabled() -> bool:
 
 
 def _user() -> str:
-    return (os.getenv("ZOHO_IMAP_USER") or os.getenv("SMTP_USER") or "").strip()
+    return (os.getenv("ZOHO_IMAP_USER") or os.getenv("IMAP_USER") or os.getenv("INBOUND_IMAP_USER") or os.getenv("SMTP_USER") or "").strip()
 
 
 def _password() -> str:
-    return (os.getenv("ZOHO_IMAP_PASS") or os.getenv("SMTP_PASS") or "").strip()
+    return (os.getenv("ZOHO_IMAP_PASS") or os.getenv("IMAP_PASS") or os.getenv("INBOUND_IMAP_PASS") or os.getenv("SMTP_PASS") or "").strip()
 
 
 def host() -> str:
-    return (os.getenv("ZOHO_IMAP_HOST") or DEFAULT_HOST).strip()
+    return (os.getenv("ZOHO_IMAP_HOST") or os.getenv("IMAP_HOST") or os.getenv("INBOUND_IMAP_HOST") or DEFAULT_HOST).strip()
 
 
 def port() -> int:
     try:
-        return int(os.getenv("ZOHO_IMAP_PORT") or DEFAULT_PORT)
+        return int(os.getenv("ZOHO_IMAP_PORT") or os.getenv("IMAP_PORT") or os.getenv("INBOUND_IMAP_PORT") or DEFAULT_PORT)
     except ValueError:
         return DEFAULT_PORT
 

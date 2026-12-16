@@ -28,7 +28,7 @@ LEAD_COLUMNS = (
     # an owner flagged them. Checked before any send, in both apps.
     ("do_not_contact", "BOOLEAN DEFAULT FALSE"),
     # Stable identity for dedupe, e.g. "permit:vb:2024-00123" or
-    # "reddit:t3_abc123". Unique per source so the same lead seen twice updates
+    # "permit:abc123". Unique per source so the same lead seen twice updates
     # rather than duplicates.
     ("source_ref", "VARCHAR(255)"),
 )

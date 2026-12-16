@@ -1,6 +1,6 @@
 """One way for a lead to enter the pipeline.
 
-Every source -- the website form, the finance page, radar (Reddit/LinkedIn),
+Every source -- the website form, the finance page, radar,
 SAM.gov contracts, the permit importer, skiptrace, inbound email/SMS/voice --
 calls :func:`intake_lead`. None of them decides its own status, its own dedupe,
 or its own "should we auto-reply". That was the root of the mess: nine entry

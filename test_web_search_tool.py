@@ -1,7 +1,7 @@
 """The Copilot's web_search tool was pointing at a model that no longer exists.
 
 Symptom the owner reported: the Copilot said it "cannot perform a web search due
-to technical issues with the search tool," then offered to fall back to LinkedIn
+to technical issues with the search tool," then offered to fall back to people-search sites
 and people-search sites.
 
 Two defects, both verified here against a fake client rather than a live key:

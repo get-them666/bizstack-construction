@@ -141,7 +141,7 @@ def select_batch(db, limit: int) -> list:
     # person we can reach. They have no address to trace, so including them
     # spent the daily cap on rows that could never resolve. Permits, inbound
     # forms and other address-bearing sources are the only useful inputs.
-    social = ("reddit", "linkedin")
+    social = ()
     sql = (
         "SELECT id, name, email, phone, address, source, status, draft_reply "
         "FROM leads "

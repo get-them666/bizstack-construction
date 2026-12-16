@@ -135,7 +135,7 @@ def is_reachable(lead) -> bool:
 
     ``@lead.local`` is the shared placeholder convention for a lead that has no
     real contact details yet -- the permit importer writes
-    ``con-permit-<hash>@lead.local`` and the reddit scan writes
+    ``con-permit-<hash>@lead.local`` and some scans write
     ``con-radar-...@lead.local``. It is not a mailbox, so a lead carrying only
     that email is not reachable and belongs in the ``enrich`` bucket, never the
     outreach sweep.

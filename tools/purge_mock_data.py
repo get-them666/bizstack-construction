@@ -27,7 +27,7 @@ What is selected
   'historical_owner_supplied' named "Month N - ..." (the fabricated finished
   jobs that populated the "won" column)
 * projects created for those fake bids
-* leads from linkedin/reddit that have no phone, no real email, no comms,
+* leads from social sources that have no phone, no real email, no comms,
   no payments and no projects -- names scraped from a post, not customers
 """
 
@@ -57,7 +57,7 @@ FAKE_BID_SQL = """
 SOCIAL_SQL = """
     SELECT l.* FROM leads l
     WHERE l.company = 'construction'
-      AND LOWER(l.source) IN ('linkedin', 'reddit')
+      AND LOWER(l.source) IN ('linkedin_disabled', 'reddit_disabled')
       AND COALESCE(TRIM(l.phone), '') = ''
       AND (COALESCE(TRIM(l.email), '') = '' OR LOWER(l.email) LIKE '%%@lead.local')
       AND NOT EXISTS (SELECT 1 FROM comms_logs c WHERE c.lead_id = l.id)

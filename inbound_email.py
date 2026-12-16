@@ -19,6 +19,8 @@ import urllib.request
 import urllib.error
 from email.header import decode_header
 from email.utils import parseaddr
+import imaplib
+from email.parser import BytesParser
 
 import psycopg
 from psycopg.rows import dict_row
@@ -146,6 +148,117 @@ def _ensure_schema(cur):
     ], "leads")
 
 
+def _is_nextdoor_lead(sender: str, subject: str, body: str) -> bool:
+    text = f"{sender} {subject} {body}".lower()
+    return "nextdoor" in text
+
+
+def _is_yelp_lead(sender: str, subject: str, body: str) -> bool:
+    text = f"{sender} {subject} {body}".lower()
+    return "yelp" in text
+
+
+def _service_companies(subject: str, body: str) -> list[str]:
+    text = f"{subject} {body}".lower()
+    construction = any(k in text for k in (
+        "remodel", "renovation", "reno", "repair", "roof", "siding", "deck", "fence",
+        "drywall", "paint", "painting", "floor", "flooring", "tile", "bathroom", "kitchen",
+        "addition", "garage", "concrete", "framing", "plumbing", "electrical", "hvac",
+        "handyman", "contractor", "construction", "build", "builder", "carpentry", "window", "door",
+    ))
+    broom = any(k in text for k in (
+        "clean", "cleaning", "deep clean", "move-in", "move in", "move-out", "move out", "turnover", "turn over",
+        "airbnb", "vrbo", "str", "short-term", "short term", "co-host", "cohost", "hosting", "housekeeping", "maid",
+        "guest ready", "guest-ready", "linen", "laundry", "checkout", "check-out", "residential cleaning",
+    ))
+    explicit_both = bool(construction and broom and any(k in text for k in (
+        "and cleaning", "and host", "and co-host", "and cohost", "plus cleaning", "plus hosting",
+        "also clean", "also need cleaning", "cleaning too", "hosting too",
+    )))
+    if explicit_both:
+        return ["construction", "broom"]
+    if construction and not broom:
+        return ["construction"]
+    if broom and not construction:
+        return ["broom"]
+    if construction:
+        return ["construction"]
+    if broom:
+        return ["broom"]
+    return ["construction"]
+
+
+def _handle_platform_lead(db, company_key: str, sender: str, reply_to: str, subject: str, text: str) -> dict:
+    """Handle Nextdoor/Yelp lead emails. Returns dict with handled bool."""
+    is_nextdoor = _is_nextdoor_lead(sender, subject, text)
+    is_yelp = _is_yelp_lead(sender, subject, text)
+    if not (is_nextdoor or is_yelp):
+        return {"handled": False}
+    target = _clean_addr(reply_to) or sender
+    if _NO_REPLY_RE.match(target):
+        return {"handled": True, "skipped": "no_reply_target"}
+    companies = _service_companies(subject, text)
+    if company_key not in companies:
+        # Strict routing: do not log construction-only leads in broom and vice versa.
+        return {"handled": True, "skipped": f"routed_to_{','.join(companies)}"}
+    source = "nextdoor" if is_nextdoor else "yelp"
+    lead_status = "pending_review" if is_yelp else "new"
+    note = f"[{source} lead {time.strftime('%Y-%m-%d %H:%M')}] reply_to={target}\n{subject}\n{text[:800]}"
+    with db.cursor() as cur:
+        _ensure_schema(cur)
+        cur.execute(
+            "SELECT id, email, name, notes, status, phone FROM leads WHERE company = %s AND LOWER(email) = %s ORDER BY id DESC LIMIT 1;",
+            (company_key, _norm(target)),
+        )
+        lead = cur.fetchone()
+        if lead:
+            lead_id = lead["id"]
+            cur.execute(
+                "UPDATE leads SET notes = COALESCE(notes,'') || %s, status = CASE WHEN %s = 'pending_review' THEN %s ELSE status END WHERE id = %s;",
+                ("\n" + note, lead_status, lead_status, lead_id),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO leads (name, phone, email, project_type, address, description, status, company, source, notes)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (f"{source.title()} Lead", "", _norm(target), source, "", text[:1000], lead_status, company_key, source, note),
+            )
+            lead_id = cur.fetchone()["id"]
+    db.commit()
+    # Send AI auto-reply immediately via reply-to relay.
+    try:
+        import auto_reply
+        auto_reply.auto_reply_to_lead(
+            db, company_key,
+            name=f"{source.title()} Lead",
+            email=target,
+            service=source,
+            message=text[:1000],
+            source=source,
+            lead_id=lead_id,
+        )
+        if is_yelp:
+            with db.cursor() as cur:
+                cur.execute(
+                    "UPDATE leads SET status = 'pending_review', notes = COALESCE(notes,'') || %s WHERE id = %s;",
+                    (f"\n[yelp auto-reply sent {time.strftime('%Y-%m-%d %H:%M')} to {target}; awaiting owner review/accept]", lead_id),
+                )
+            db.commit()
+        elif is_nextdoor:
+            with db.cursor() as cur:
+                cur.execute(
+                    "UPDATE leads SET status = 'contacted', notes = COALESCE(notes,'') || %s WHERE id = %s;",
+                    (f"\n[nextdoor auto-reply sent {time.strftime('%Y-%m-%d %H:%M')} to {target}]", lead_id),
+                )
+            db.commit()
+    except Exception as exc:
+        print(f"[inbound-email] platform auto-reply failed: {exc}", flush=True)
+    return {"handled": True, "lead_id": lead_id, "source": source, "company": company_key}
+
+
 def _ingest(db, company_key, msgs, mailbox_from):
     """Insert inbound email comms rows. Returns match/insert/dedup counts."""
     matched = inserted = deduped = skipped = unmatched = 0
@@ -158,6 +271,15 @@ def _ingest(db, company_key, msgs, mailbox_from):
             if not sender:
                 skipped += 1
                 continue
+            # Nextdoor/Yelp lead notifications: extract Reply-To relay, log lead, auto-reply.
+            try:
+                platform = _handle_platform_lead(
+                    db, company_key, sender, (m.get("reply_to") or ""), m.get("subject") or "", m.get("text") or ""
+                )
+                if platform.get("handled"):
+                    continue
+            except Exception as _pe:
+                print(f"[inbound-email] platform lead handler failed: {_pe}", flush=True)
             # Bid solicitation? Parsed onto the bid board, never onto leads.
             # Wrapped because a parse failure must not stop the message being
             # recorded as comms -- losing the email itself is the worse outcome.
@@ -364,8 +486,10 @@ def poll_gmail_inbox(db, service: str, company_key: str, mailbox_from: str,
             print(f"[gmail-inbound] fetch {mid} failed: {exc}", flush=True)
             continue
         parsed = google_gmail._parse_message(full)
+        reply_to = (parsed.get("reply_to") or parsed.get("reply-to") or parsed.get("replyTo") or "")
         msgs.append({
             "from": parsed.get("from") or "",
+            "reply_to": reply_to,
             "to": parsed.get("to") or "",
             "subject": parsed.get("subject") or "",
             "date": parsed.get("date") or "",
@@ -598,3 +722,93 @@ def ingest_bid_email(conn, sender: str, subject: str, text: str,
                 (f"\n\n{marker}", company_key, ids, marker))
     conn.commit()
     return {**res, "note": note}
+
+
+def _make_ext_id(sender, subject, date):
+    h = hashlib.sha1(f"{sender}|{subject}|{date}".encode("utf-8", "replace")).hexdigest()[:24]
+    return f"imap|{h}"
+
+
+def _fetch_imap_messages(host, user, password, ssl_flag=True, port=993):
+    msgs = []
+    if ssl_flag:
+        M = imaplib.IMAP4_SSL(host, int(port or 993), timeout=30)
+    else:
+        M = imaplib.IMAP4(host, int(port or 143), timeout=30)
+    try:
+        M.login(user, password)
+        M.select("INBOX")
+        typ, data = M.search(None, "UNSEEN")
+        ids = (data[0] or b"").split()
+        for b in ids[-200:]:
+            raw_id = b.decode("ascii") or "0"
+            t, mdata = M.fetch(raw_id, "(RFC822)")
+            if not mdata or not mdata[0] or not isinstance(mdata[0], tuple):
+                continue
+            msg = BytesParser().parsebytes(mdata[0][1])
+            mid = msg.get("Message-ID") or ""
+            ext = ("raw|" + mid) if mid else _make_ext_id(
+                msg.get("From") or "", msg.get("Subject") or "", msg.get("Date") or "")
+            msgs.append({
+                "from": msg.get("From") or "",
+                "reply_to": (msg.get("Reply-To") or msg.get("Reply-to") or ""),
+                "to": msg.get("To") or "",
+                "subject": _subject_header(msg.get("Subject")),
+                "date": msg.get("Date") or "",
+                "text": _body_text(msg),
+                "external_id": ext,
+            })
+    finally:
+        try:
+            M.logout()
+        except Exception:
+            pass
+    return msgs
+
+
+def poll_inbox():
+    """Poll configured IMAP mailbox once for lead replies."""
+    host = (os.getenv("INBOUND_IMAP_HOST", "") or os.getenv("IMAP_HOST", "") or "").strip() or "imappro.zoho.com"
+    port = int(os.getenv("INBOUND_IMAP_PORT", "") or os.getenv("IMAP_PORT", "") or "993")
+    user = (os.getenv("INBOUND_IMAP_USER", "") or os.getenv("IMAP_USER", "") or os.getenv("SMTP_USER", "") or "").strip()
+    password = (os.getenv("INBOUND_IMAP_PASS", "") or os.getenv("IMAP_PASS", "") or os.getenv("SMTP_PASS", "") or "").strip()
+    company_key = (os.getenv("INBOUND_COMPANY_KEY", "") or "").strip() or "construction"
+    mailbox_from = (os.getenv("SMTP_FROM", "") or user or "hello@bizstackperks.com").strip()
+    if not user or not password:
+        return {"error": "no IMAP_USER/IMAP_PASS configured - polling disabled"}
+    msgs = _fetch_imap_messages(host, user, password, ssl_flag=True, port=port)
+    db = psycopg.connect(os.getenv("DATABASE_URL", ""), row_factory=dict_row)
+    db.autocommit = False
+    try:
+        result = _ingest(db, company_key, msgs, mailbox_from)
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+    result["checked"] = len(msgs)
+    return result
+
+
+def poll_loop():
+    """Daemon loop. Runs every INBOUND_POLL_SECONDS while INBOUND_POLL is on."""
+    user = (os.getenv("INBOUND_IMAP_USER", "") or os.getenv("IMAP_USER", "") or os.getenv("SMTP_USER", "") or "").strip()
+    password = (os.getenv("INBOUND_IMAP_PASS", "") or os.getenv("IMAP_PASS", "") or os.getenv("SMTP_PASS", "") or "").strip()
+    if not user or not password:
+        print("[inbound-email] INBOUND_POLL=on but IMAP_USER/IMAP_PASS not set - not polling", flush=True)
+        return
+    try:
+        interval = max(30, int(os.getenv("INBOUND_POLL_SECONDS", "180") or 180))
+    except Exception:
+        interval = 180
+    print(f"[inbound-email] imap poller started (every {interval}s)", flush=True)
+    while True:
+        try:
+            result = poll_inbox()
+            if result.get("error"):
+                print(f"[inbound-email] poll: {result['error']}", flush=True)
+            elif result.get("inserted") or result.get("matched"):
+                print(f"[inbound-email] {result}", flush=True)
+        except Exception as exc:
+            print(f"[inbound-email] poll error: {exc}", flush=True)
+        time.sleep(interval)

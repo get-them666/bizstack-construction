@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+﻿{% extends "base.html" %}
 {% set co = company() %}
 {% block title %}Live Monitor | {{ co.name }} Owner Portal{% endblock %}
 {% block meta %}<meta name="robots" content="noindex, nofollow">{% endblock %}
@@ -11,18 +11,18 @@
             <h1 class="text-3xl font-extrabold text-slate-900">Live bot monitor</h1>
             <p class="mt-2 text-slate-600">What the phone bot, text bot, Copilot, and background loops are doing right now.</p>
         </div>
-        <a href="/settings" class="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl">← Settings</a>
+        <a href="/settings" class="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl">â† Settings</a>
     </div>
 
-    <p class="mt-4 text-xs text-slate-400 text-right">Last refreshed: {{ now }} · <a href="/monitor" class="text-indigo-600 hover:underline">refresh</a></p>
+    <p class="mt-4 text-xs text-slate-400 text-right">Last refreshed: {{ now }} Â· <a href="/monitor" class="text-indigo-600 hover:underline">refresh</a></p>
 
     <!-- Comms activity overview -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600 font-bold">📱</div>
+            <div class="w-10 h-10 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600 font-bold">ðŸ“±</div>
             <div>
                 <p class="text-base font-bold text-slate-900">Messages in last 24 hours</p>
-                <p class="text-xs text-slate-500">Phone calls, texts, and emails — inbound and outbound</p>
+                <p class="text-xs text-slate-500">Phone calls, texts, and emails â€” inbound and outbound</p>
             </div>
         </div>
         <div class="mt-4 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -34,17 +34,17 @@
             <div class="bg-slate-50 rounded-xl border border-slate-200 p-3 text-center">
                 <div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Voice calls</div>
                 <div class="text-2xl font-black text-slate-900">{{ channel_totals.get('voice|inbound', 0) + channel_totals.get('voice|outbound', 0) }}</div>
-                <div class="text-[10px] text-slate-500">{{ channel_totals.get('voice|inbound', 0) }} in · {{ channel_totals.get('voice|outbound', 0) }} out</div>
+                <div class="text-[10px] text-slate-500">{{ channel_totals.get('voice|inbound', 0) }} in Â· {{ channel_totals.get('voice|outbound', 0) }} out</div>
             </div>
             <div class="bg-slate-50 rounded-xl border border-slate-200 p-3 text-center">
                 <div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Texts (SMS)</div>
                 <div class="text-2xl font-black text-slate-900">{{ channel_totals.get('sms|inbound', 0) + channel_totals.get('sms|outbound', 0) }}</div>
-                <div class="text-[10px] text-slate-500">{{ channel_totals.get('sms|inbound', 0) }} in · {{ channel_totals.get('sms|outbound', 0) }} out</div>
+                <div class="text-[10px] text-slate-500">{{ channel_totals.get('sms|inbound', 0) }} in Â· {{ channel_totals.get('sms|outbound', 0) }} out</div>
             </div>
             <div class="bg-slate-50 rounded-xl border border-slate-200 p-3 text-center">
                 <div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Emails</div>
                 <div class="text-2xl font-black text-slate-900">{{ channel_totals.get('email|inbound', 0) + channel_totals.get('email|outbound', 0) }}</div>
-                <div class="text-[10px] text-slate-500">{{ channel_totals.get('email|inbound', 0) }} in · {{ channel_totals.get('email|outbound', 0) }} out</div>
+                <div class="text-[10px] text-slate-500">{{ channel_totals.get('email|inbound', 0) }} in Â· {{ channel_totals.get('email|outbound', 0) }} out</div>
             </div>
             <div class="bg-slate-50 rounded-xl border border-slate-200 p-3 text-center">
                 <div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">New leads (24h)</div>
@@ -59,7 +59,7 @@
             <div class="bg-slate-50 rounded-xl border border-slate-200 p-3 text-center">
                 <div class="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">OpenAI</div>
                 <div class="text-2xl font-black text-slate-900">{{ 'OK' if openai.ok else 'DOWN' }}</div>
-                <div class="text-[10px] text-slate-500">{{ openai.model }} · {{ openai.checked_at }}</div>
+                <div class="text-[10px] text-slate-500">{{ openai.model }} Â· {{ openai.checked_at }}</div>
             </div>
         </div>
     </section>
@@ -67,10 +67,10 @@
     <!-- Phone bot -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600 font-bold">📞</div>
+            <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600 font-bold">ðŸ“ž</div>
             <div>
                 <p class="text-base font-bold text-slate-900">Phone bot (AI voice)</p>
-                <p class="text-xs text-slate-500">Recent voice calls — inbound and outbound AI conversations</p>
+                <p class="text-xs text-slate-500">Recent voice calls â€” inbound and outbound AI conversations</p>
             </div>
         </div>
         <div class="mt-4">
@@ -80,21 +80,21 @@
                     <tr class="text-slate-500 border-b border-slate-100">
                         <th class="pb-2 text-left w-20">When</th>
                         <th class="pb-2 text-left w-16">Direction</th>
-                        <th class="pb-2 text-left">From → To</th>
+                        <th class="pb-2 text-left">From â†’ To</th>
                         <th class="pb-2 text-left">What was said</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for c in recent_voice %}
                     <tr class="border-b border-slate-50 hover:bg-slate-50">
-                        <td class="py-2 text-slate-500 font-mono text-[10px]">{{ c.created_at|format_eastern("%b %-d • %-I:%M %p") }}</td>
+                        <td class="py-2 text-slate-500 font-mono text-[10px]">{{ c.created_at|format_eastern("%b %-d â€¢ %-I:%M %p") }}</td>
                         <td class="py-2">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold
                                 {% if c.direction == 'inbound' %}bg-emerald-50 text-emerald-700{% else %}bg-blue-50 text-blue-700{% endif %}">
                                 {{ c.direction }}
                             </span>
                         </td>
-                        <td class="py-2 text-slate-700">{{ c.sender }} → {{ c.recipient }}</td>
+                        <td class="py-2 text-slate-700">{{ c.sender }} â†’ {{ c.recipient }}</td>
                         <td class="py-2 text-slate-600 max-w-xs truncate">
                             {% set msg = c.message_body or '(no transcript)' %}
                             {% if '[session' in msg and 'System:' in msg %}
@@ -116,10 +116,10 @@
     <!-- Text bot -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-green-50 flex items-center justify-center text-green-600 font-bold">💬</div>
+            <div class="w-10 h-10 rounded-xl bg-green-50 flex items-center justify-center text-green-600 font-bold">ðŸ’¬</div>
             <div>
                 <p class="text-base font-bold text-slate-900">Text bot (SignalWire)</p>
-                <p class="text-xs text-slate-500">Recent SMS — inbound and outbound</p>
+                <p class="text-xs text-slate-500">Recent SMS â€” inbound and outbound</p>
             </div>
         </div>
         <div class="mt-4">
@@ -129,21 +129,21 @@
                     <tr class="text-slate-500 border-b border-slate-100">
                         <th class="pb-2 text-left w-20">When</th>
                         <th class="pb-2 text-left w-16">Direction</th>
-                        <th class="pb-2 text-left">From → To</th>
+                        <th class="pb-2 text-left">From â†’ To</th>
                         <th class="pb-2 text-left">Message</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for c in recent_sms %}
                     <tr class="border-b border-slate-50 hover:bg-slate-50">
-                        <td class="py-2 text-slate-500 font-mono text-[10px]">{{ c.created_at|format_eastern("%b %-d • %-I:%M %p") }}</td>
+                        <td class="py-2 text-slate-500 font-mono text-[10px]">{{ c.created_at|format_eastern("%b %-d â€¢ %-I:%M %p") }}</td>
                         <td class="py-2">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold
                                 {% if c.direction == 'inbound' %}bg-emerald-50 text-emerald-700{% else %}bg-green-50 text-green-700{% endif %}">
                                 {{ c.direction }}
                             </span>
                         </td>
-                        <td class="py-2 text-slate-700">{{ c.sender }} → {{ c.recipient }}</td>
+                        <td class="py-2 text-slate-700">{{ c.sender }} â†’ {{ c.recipient }}</td>
                         <td class="py-2 text-slate-600 max-w-xs truncate">{{ c.message_body[:120] }}</td>
                     </tr>
                     {% endfor %}
@@ -158,7 +158,7 @@
     <!-- Copilot -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-purple-50 flex items-center justify-center text-purple-600 font-bold">🤖</div>
+            <div class="w-10 h-10 rounded-xl bg-purple-50 flex items-center justify-center text-purple-600 font-bold">ðŸ¤–</div>
             <div>
                 <p class="text-base font-bold text-slate-900">Copilot (owner chat)</p>
                 <p class="text-xs text-slate-500">Tool calls made by the AI assistant in the last 24 hours</p>
@@ -207,7 +207,7 @@
                                 {{ 'ok' if c.ok else 'failed' }}
                             </span>
                         </td>
-                        <td class="py-2 text-slate-600 text-[10px] max-w-xs truncate">{{ c.error or '—' }}</td>
+                        <td class="py-2 text-slate-600 text-[10px] max-w-xs truncate">{{ c.error or 'â€”' }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -219,7 +219,7 @@
     <!-- Background loops -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center font-bold">⚙️</div>
+            <div class="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center font-bold">âš™ï¸</div>
             <div>
                 <p class="text-base font-bold text-slate-900">Background loops</p>
                 <p class="text-xs text-slate-500">Daemon threads that run on their own</p>
@@ -232,8 +232,6 @@
                 ['Lead enrichment', 'DISABLE_LEAD_ENRICH', 'daily'],
                 ['Bid autopilot', 'DISABLE_BID_AUTOPILOT', 'hourly'],
                 ['Lender outreach', 'DISABLE_LOAN_OUTREACH', 'hourly'],
-                ['Reddit radar', 'DISABLE_REDDIT_RADAR', 'hourly'],
-                ['LinkedIn radar', 'DISABLE_LINKEDIN_RADAR', 'hourly'],
             ] %}
             {% for job in job_rows %}
             {% set name = job[0] %}
@@ -242,7 +240,7 @@
             {% set flag = env(switch, 'off') %}
             <li class="flex items-center justify-between py-2">
                 <span class="font-semibold text-slate-800">{{ name }}</span>
-                <span class="text-slate-400">· every {{ cadence }}</span>
+                <span class="text-slate-400">Â· every {{ cadence }}</span>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold
                     {% if flag in ('1','true','yes','on') %}bg-slate-100 text-slate-500{% else %}bg-emerald-50 text-emerald-700{% endif %}">
                     {{ 'off (' ~ switch ~ ')' if flag in ('1','true','yes','on') else 'running' }}
@@ -259,7 +257,7 @@
     <!-- Permit intake -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-amber-50 flex items-center justify-center text-amber-600 font-bold">🏗️</div>
+            <div class="w-10 h-10 rounded-xl bg-amber-50 flex items-center justify-center text-amber-600 font-bold">ðŸ—ï¸</div>
             <div>
                 <p class="text-base font-bold text-slate-900">Permit intake</p>
                 <p class="text-xs text-slate-500">Public permit doors and permits being worked</p>
@@ -288,7 +286,7 @@
     <!-- Lead pipeline -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-600 font-bold">📋</div>
+            <div class="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-600 font-bold">ðŸ“‹</div>
             <div>
                 <p class="text-base font-bold text-slate-900">Lead pipeline</p>
                 <p class="text-xs text-slate-500">Leads by pipeline stage</p>
@@ -307,9 +305,9 @@
     <!-- Bid autopilot recent -->
     <section class="mt-6 bg-white rounded-2xl border border-slate-200 p-5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600 font-bold">🏗️</div>
+            <div class="w-10 h-10 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600 font-bold">ðŸ—ï¸</div>
             <div>
-                <p class="text-base font-bold text-slate-900">Bid autopilot — recent activity</p>
+                <p class="text-base font-bold text-slate-900">Bid autopilot â€” recent activity</p>
                 <p class="text-xs text-slate-500">Contact research and document generation on active bids</p>
             </div>
         </div>
@@ -337,7 +335,7 @@
                                 {{ 'ok' if b.ok else 'failed' }}
                             </span>
                         </td>
-                        <td class="py-2 text-slate-600 text-[10px] max-w-xs truncate">{{ b.note or '—' }}</td>
+                        <td class="py-2 text-slate-600 text-[10px] max-w-xs truncate">{{ b.note or 'â€”' }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>

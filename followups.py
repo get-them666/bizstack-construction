@@ -40,7 +40,7 @@ from bizstack_leads import store as lead_store
 LOCAL_TZ = ZoneInfo(os.getenv("BUSINESS_TZ", "America/New_York"))
 
 # Sources that mean "this person contacted us". Anything machine-sourced
-# (permit_finder, scrap-io, reddit, backlog, sold-leads...) is excluded.
+# (permit_finder, scrap-io, backlog, sold-leads...) is excluded.
 DEFAULT_INBOUND_SOURCES = {
     "website", "quotes_page", "financing", "finance", "acquisition", "get-started",
     "embed_quote", "instant_quote", "sandbox", "materials", "ai-assistant", "phone",

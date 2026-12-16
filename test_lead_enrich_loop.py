@@ -163,7 +163,7 @@ def test_select_batch_orders_newest_first_and_filters_unreachable():
     assert "LIMIT %s" in sql
     assert params[-1] == 5
     dead = ("cancelled", "canceled", "closed", "lost", "won", "archived")
-    social = ("reddit", "linkedin")
+    social = ()
     assert params[:-1] == dead + social
 
 

@@ -123,7 +123,6 @@ import contract_signing
 import zoho_payments
 import change_orders
 import job_costing
-import construction_radar
 import materials_service
 import supplier_adapters
 import training_service
@@ -14209,7 +14208,7 @@ async def acquisition_page(request: Request, db=Depends(get_db)):
 
     with db.cursor() as cur:
         cur.execute(
-            "SELECT * FROM leads WHERE company = 'construction' AND source IN ('reddit', 'linkedin') "
+            "SELECT * FROM leads WHERE company = 'construction' "
             "ORDER BY created_at DESC LIMIT 200;"
         )
         rows = cur.fetchall()
@@ -14252,12 +14251,7 @@ async def acquisition_page(request: Request, db=Depends(get_db)):
             "minutes_ago": mins,
             "status": l.get("status", "new"),
             "source": source,
-            "draft": construction_radar.outreach_draft({
-                "author": author,
-                "subreddit": meta.get("subreddit", ""),
-                "title": meta.get("title", ""),
-                "funding": bool(l.get("funding_needed")),
-            }),
+            "draft": "",
         })
 
     return templates.TemplateResponse(request=request, name="acquisition.html", context={
@@ -14270,31 +14264,10 @@ async def acquisition_page(request: Request, db=Depends(get_db)):
         "scan_started": request.query_params.get("scan_started"),
         "scan_running": request.query_params.get("scan_running"),
         "radar_status": {
-            "reddit": _radar_status("reddit"),
-            "linkedin": _radar_status("linkedin"),
         },
         "lead_source_status": dict(_lead_source_status),
     })
 
-
-@app.post("/acquisition/scan/reddit")
-async def acquisition_scan_reddit(request: Request):
-    is_authed, user_email = require_auth(request)
-    if not is_authed:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
-    if not _run_radar_scan("reddit", construction_radar.scan_reddit):
-        return RedirectResponse(url="/acquisition?scan_running=reddit", status_code=status.HTTP_303_SEE_OTHER)
-    return RedirectResponse(url="/acquisition?scan_started=reddit", status_code=status.HTTP_303_SEE_OTHER)
-
-
-@app.post("/acquisition/scan/linkedin")
-async def acquisition_scan_linkedin(request: Request):
-    is_authed, user_email = require_auth(request)
-    if not is_authed:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
-    if not _run_radar_scan("linkedin", construction_radar.scan_linkedin):
-        return RedirectResponse(url="/acquisition?scan_running=linkedin", status_code=status.HTTP_303_SEE_OTHER)
-    return RedirectResponse(url="/acquisition?scan_started=linkedin", status_code=status.HTTP_303_SEE_OTHER)
 
 
 # --- Public web chat (same AI agent as the phones) --------------------------

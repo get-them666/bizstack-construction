@@ -56,7 +56,7 @@ def find_duplicate(db, company, *, source_ref=None, email=None, phone=None,
 
     Match order, strongest first:
 
-    1. ``source_ref`` -- the same permit/reddit post seen twice. Exact by design.
+    1. ``source_ref`` -- the same permit/post seen twice. Exact by design.
     2. ``email`` / ``phone`` -- the same human from two sources.
     3. ``(name, address)`` -- the same person at the same property, where a form
        filled in a phone one time and not the other.
