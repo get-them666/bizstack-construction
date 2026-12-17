@@ -2448,7 +2448,16 @@ def build_tool_handlers(db, stripe_svc):
                 "next_action": saved.get("next_action")}
 
     def send_sms_message(to, body):
-        # Guardrails: suppression check + comms_logs audit, matching the email
+        # Guardrails: DNC + suppression check + comms_logs audit.
+        # Wrapped in try/except so a guardrail failure never blocks the send
+        try:
+            import dnc as _dnc
+            _blocked, _why = _dnc.is_dnc_blocked(db, to, is_inbound_inquiry=False)
+            if _blocked:
+                print(f"[sms] DNC blocked for {to}: {_why}", flush=True)
+                return {"ok": False, "error": f"Cannot send SMS to {to}: {_why}"}
+        except Exception as _exc:
+            print(f"[sms] DNC check failed (continuing): {_exc}", flush=True)
         # wrapper pattern. Wrapped in try/except so a guardrail failure never
         # blocks the send — log and continue.
         try:
@@ -11067,6 +11076,14 @@ def _follow_up_new_lead(lead_id: int) -> None:
             # DNC is about the number, not the transport: an entry has to stop the
             # automatic dialler as well as the text. This path had no check.
             try:
+                import dnc as _dnc
+                _blocked, _why = _dnc.is_dnc_blocked(db, to, is_inbound_inquiry=False)
+                if _blocked:
+                    print(f"[followup] lead {lead_id} not called (DNC: {_why})", flush=True)
+                    return
+            except Exception:
+                pass
+            try:
                 allowed, why = suppression.check_outbound(db, suppression.CHANNEL_VOICE, to)
             except Exception as exc:
                 print(f"📞[followup] suppression check failed, not dialling: {exc}", flush=True)
@@ -11424,6 +11441,13 @@ async def outbound_call_route(request: Request, db=Depends(get_db)):
             return JSONResponse(content={"ok": False,
                                          "reason": f"Cold calling is held: {cold_why}"})
 
+    try:
+        import dnc as _dnc
+        blocked, why = _dnc.is_dnc_blocked(db, to, is_inbound_inquiry=oc.is_inbound_source(source))
+        if blocked:
+            return JSONResponse(content={"ok": False, "reason": f"DNC blocked: {why}"})
+    except Exception:
+        pass
     try:
         allowed, why = suppression.check_outbound(
             db, suppression.CHANNEL_VOICE, to, lead_id=lead_id,

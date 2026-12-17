@@ -619,6 +619,14 @@ def run(db, limit=None, apply: bool = False, include_permits: bool = False,
             report["skipped"].append({**label, "reason": "that is our own business line"})
             continue
         try:
+            import dnc
+            blocked, why = dnc.is_dnc_blocked(db, to, is_inbound_inquiry=is_inbound_source(row.get("source")))
+        except Exception:
+            blocked, why = False, ""
+        if blocked:
+            report["skipped"].append({**label, "reason": f"dnc_blocked:{why or 'dnc'}"})
+            continue
+        try:
             allowed, why = suppression.check_outbound(
                 db, suppression.CHANNEL_VOICE, to, lead_id=lead_id,
                 name=row.get("name") or "", zipcode=(row.get("address") or "")[-5:]
