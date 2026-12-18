@@ -4748,3 +4748,30 @@ SIGNALWIRE_* all set ✓
 - All modified/new Python files pass `py_compile`; pyflakes shows no undefined names or syntax errors (pre-existing unused imports/locals only); `git diff --check` clean; construction brand grep for Broom numbers clean; `.env` remains byte-identical to `.env.example`; untracked `quote_engine.db` removed.
 - No commit, push, production access, or deployment performed. No real outbound email/SMS/AI or paid lookup calls made.
 
+## 2026-12-18 — Session: test_leads_pipeline shared-DB fixture collision fix
+
+### Problem
+`test_leads_pipeline.py` (26 tests) passed in isolation but ERRORed in the full
+pytest suite. Root cause: `test_founder_copy.py` (alphabetically earlier) runs
+module-level `os.environ["DATABASE_URL"] = ""`, which shadowed
+`test_leads_pipeline.py`'s `bz_leads_test` default, so every pipeline test
+tried to connect to the nonexistent database `shaunoleary` (current OS user)
+and errored in `setUpClass` before a single test ran.
+
+### Fix
+`test_leads_pipeline.py` line 21: resolve `DATABASE_URL` with
+`os.environ.get("DATABASE_URL") or "postgresql://localhost/bz_leads_test"` so
+an empty string falls back to `bz_leads_test` while a real URL is still
+respected.
+
+### Verification
+- `pytest test_leads_pipeline.py`: **26 passed** (alone and together with
+  `test_founder_copy.py` via `--continue-on-collection-errors`).
+- Full collectable suite: `test_leads_pipeline.py` now has **0 errors** (the
+  remaining collection errors are pre-existing missing-dependency
+  `ModuleNotFoundError`s for `cryptography`/`twilio`, unrelated to this fix).
+- `py_compile` clean.
+
+### Git
+Committed and pushed to origin/main: `a989d31` "Fix shared-DB fixture collision in test_leads_pipeline".
+
