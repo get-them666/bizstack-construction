@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 from pathlib import Path
 from typing import Optional, Union
@@ -17,12 +18,25 @@ from schemas import (
     VisionAnalysisResponse,
 )
 
-# AI Provider Configuration
-GEMINI_API_KEY = ""  # Set via environment or config
-OPENAI_API_KEY = ""  # Set via environment or config
+# AI Provider Configuration. Environment is read at call time as well, so
+# keys loaded after import (or changed in tests) are honoured.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
-GEMINI_MODEL = "gemini-2.0-flash"
-OPENAI_MODEL = "gpt-4o-mini"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+
+
+def _configured_key(env_name: str, module_value: str) -> str:
+    return (os.getenv(env_name) or module_value or "").strip()
+
+
+def _gemini_model() -> str:
+    return (os.getenv("GEMINI_MODEL") or GEMINI_MODEL or "gemini-2.0-flash").strip()
+
+
+def _openai_model() -> str:
+    return (os.getenv("OPENAI_MODEL") or OPENAI_MODEL or "gpt-4o-mini").strip()
 
 # Timeouts
 REQUEST_TIMEOUT = 60  # seconds
@@ -56,11 +70,15 @@ async def analyze_with_gemini(
 ) -> VisionAnalysisResponse:
     """Analyze photos using Google Gemini vision model."""
     start_time = time.time()
+    api_key = _configured_key("GEMINI_API_KEY", GEMINI_API_KEY)
+    model = _gemini_model()
     
-    if not GEMINI_API_KEY:
+    if not api_key:
         return VisionAnalysisResponse(
             success=False,
             quote_id=request.quote_id,
+            provider="gemini",
+            model=model,
             error_message="Gemini API key not configured",
         )
     
@@ -112,6 +130,8 @@ Recommend deep clean upgrade if soil level >= 4 OR pet hair detected OR heavy cl
             return VisionAnalysisResponse(
                 success=False,
                 quote_id=request.quote_id,
+                provider="gemini",
+                model=model,
                 error_message=f"Failed to read image {photo_path}: {str(e)}",
             )
     
@@ -131,8 +151,8 @@ Recommend deep clean upgrade if soil level >= 4 OR pet hair detected OR heavy cl
     }
     
     # Call Gemini API
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-    params = {"key": GEMINI_API_KEY}
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    params = {"key": api_key}
     
     try:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
@@ -145,6 +165,8 @@ Recommend deep clean upgrade if soil level >= 4 OR pet hair detected OR heavy cl
             return VisionAnalysisResponse(
                 success=False,
                 quote_id=request.quote_id,
+                provider="gemini",
+                model=model,
                 error_message="No candidates returned from Gemini",
             )
         
@@ -173,6 +195,8 @@ Recommend deep clean upgrade if soil level >= 4 OR pet hair detected OR heavy cl
             return VisionAnalysisResponse(
                 success=True,
                 quote_id=request.quote_id,
+                provider="gemini",
+                model=model,
                 analysis=validated.model_dump(),
                 raw_response=raw_text,
                 confidence_score=validated.confidence_score,
@@ -184,6 +208,8 @@ Recommend deep clean upgrade if soil level >= 4 OR pet hair detected OR heavy cl
             return VisionAnalysisResponse(
                 success=False,
                 quote_id=request.quote_id,
+                provider="gemini",
+                model=model,
                 raw_response=raw_text,
                 error_message=f"Failed to parse Gemini response: {str(e)}",
             )
@@ -192,12 +218,16 @@ Recommend deep clean upgrade if soil level >= 4 OR pet hair detected OR heavy cl
         return VisionAnalysisResponse(
             success=False,
             quote_id=request.quote_id,
+            provider="gemini",
+            model=model,
             error_message=f"Gemini API error: {e.response.status_code} - {e.response.text}",
         )
     except Exception as e:
         return VisionAnalysisResponse(
             success=False,
             quote_id=request.quote_id,
+            provider="gemini",
+            model=model,
             error_message=f"Gemini request failed: {str(e)}",
         )
 
@@ -209,11 +239,15 @@ async def analyze_with_openai(
 ) -> VisionAnalysisResponse:
     """Analyze photos using OpenAI vision model."""
     start_time = time.time()
+    api_key = _configured_key("OPENAI_API_KEY", OPENAI_API_KEY)
+    model = _openai_model()
     
-    if not OPENAI_API_KEY:
+    if not api_key:
         return VisionAnalysisResponse(
             success=False,
             quote_id=request.quote_id,
+            provider="openai",
+            model=model,
             error_message="OpenAI API key not configured",
         )
     
@@ -270,6 +304,8 @@ Recommend deep clean if soil >= 4 OR pet hair OR heavy clutter."""
             return VisionAnalysisResponse(
                 success=False,
                 quote_id=request.quote_id,
+                provider="openai",
+                model=model,
                 error_message=f"Failed to read image {photo_path}: {str(e)}",
             )
     
@@ -278,11 +314,11 @@ Recommend deep clean if soil >= 4 OR pet hair OR heavy clutter."""
     # Call OpenAI API
     url = "https://api.openai.com/v1/chat/completions"
     headers = {
-        "Authorization": f"Bearer {OPENAI_API_KEY}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
     payload = {
-        "model": OPENAI_MODEL,
+        "model": model,
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": 1024,
@@ -317,6 +353,8 @@ Recommend deep clean if soil >= 4 OR pet hair OR heavy clutter."""
             return VisionAnalysisResponse(
                 success=True,
                 quote_id=request.quote_id,
+                provider="openai",
+                model=model,
                 analysis=validated.model_dump(),
                 raw_response=raw_text,
                 confidence_score=validated.confidence_score,
@@ -328,6 +366,8 @@ Recommend deep clean if soil >= 4 OR pet hair OR heavy clutter."""
             return VisionAnalysisResponse(
                 success=False,
                 quote_id=request.quote_id,
+                provider="openai",
+                model=model,
                 raw_response=raw_text,
                 error_message=f"Failed to parse OpenAI response: {str(e)}",
             )
@@ -336,12 +376,16 @@ Recommend deep clean if soil >= 4 OR pet hair OR heavy clutter."""
         return VisionAnalysisResponse(
             success=False,
             quote_id=request.quote_id,
+            provider="openai",
+            model=model,
             error_message=f"OpenAI API error: {e.response.status_code} - {e.response.text}",
         )
     except Exception as e:
         return VisionAnalysisResponse(
             success=False,
             quote_id=request.quote_id,
+            provider="openai",
+            model=model,
             error_message=f"OpenAI request failed: {str(e)}",
         )
 
@@ -361,7 +405,7 @@ async def analyze_photos(
     if provider == "gemini":
         result = await analyze_with_gemini(request)
         if not result.success:
-            # Fallback to OpenAI
+            # Fallback to OpenAI (retains whichever provider actually answered)
             result = await analyze_with_openai(request)
         return result
     else:  # openai

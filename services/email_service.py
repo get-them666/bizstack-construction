@@ -1,6 +1,7 @@
 """Email service for deposit instructions and review notifications."""
 from __future__ import annotations
 
+import html
 import os
 import smtplib
 from email.mime.text import MIMEText
@@ -21,6 +22,42 @@ OWNER_EMAIL = os.getenv("OWNER_EMAIL", "hello@bizstackperks.com")
 
 # ─── Send Email Helper ──────────────────────────────────────────────────────
 
+_PLACEHOLDER_PASSWORD_MARKERS = (
+    "YOUR_APP_PASSWORD",
+    "CHANGE_ME",
+    "PLACEHOLDER",
+    "YOUR_PASSWORD",
+)
+
+
+def _looks_like_placeholder(secret: str) -> bool:
+    value = (secret or "").strip().upper()
+    return not value or any(marker in value for marker in _PLACEHOLDER_PASSWORD_MARKERS)
+
+
+def _configured_bank_value(value: str) -> str:
+    value = (value or "").strip()
+    if not value or set(value) <= {"0"} or "CHANGE_ME" in value.upper():
+        return ""
+    return value
+
+
+def _env_value(name: str, module_default: str = "", fallback: str = "") -> str:
+    value = os.getenv(name, module_default)
+    if value is None:
+        value = ""
+    value = value.strip()
+    return value or fallback
+
+
+def _header_safe(value: str) -> str:
+    return " ".join(str(value or "").replace("\r", " ").replace("\n", " ").split())
+
+
+def _esc(value) -> str:
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+
 async def send_email(
     to_addresses: List[str],
     subject: str,
@@ -28,24 +65,43 @@ async def send_email(
     reply_to: Optional[str] = None,
 ) -> bool:
     """Send an HTML email to one or more recipients."""
-    if not SMTP_USER or not SMTP_PASS:
+    smtp_host = _env_value("SMTP_HOST", SMTP_HOST)
+    smtp_user = _env_value("SMTP_USER", SMTP_USER)
+    smtp_pass = _env_value("SMTP_PASS", SMTP_PASS)
+    from_address = _env_value("FROM_ADDRESS", FROM_ADDRESS, "hello@bizstackperks.com")
+    from_name = _env_value("FROM_NAME", FROM_NAME, "BizStack Perks")
+    try:
+        smtp_port = int(_env_value("SMTP_PORT", str(SMTP_PORT), "587"))
+    except (TypeError, ValueError):
+        smtp_port = 587
+
+    if not smtp_host or not smtp_user or _looks_like_placeholder(smtp_pass):
         print(f"[EMAIL] SMTP not configured. Would send to {to_addresses}: {subject}")
         return False
     
     try:
         msg = MIMEMultipart("alternative")
-        msg["Subject"] = subject
-        msg["From"] = f"{FROM_NAME} <{FROM_ADDRESS}>"
-        msg["To"] = ", ".join(to_addresses)
+        msg["Subject"] = _header_safe(subject)
+        msg["From"] = f"{_header_safe(from_name)} <{_header_safe(from_address)}>"
+        msg["To"] = ", ".join(_header_safe(addr) for addr in to_addresses)
         if reply_to:
-            msg["Reply-To"] = reply_to
+            msg["Reply-To"] = _header_safe(reply_to)
         
         msg.attach(MIMEText(html_body, "html"))
         
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
-            server.starttls()
-            server.login(SMTP_USER, SMTP_PASS)
-            server.sendmail(FROM_ADDRESS, to_addresses, msg.as_string())
+        use_ssl = (
+            smtp_port == 465
+            or (os.getenv("SMTP_USE_SSL", "").strip().lower() in {"1", "true", "yes"})
+        )
+        if use_ssl:
+            server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20)
+        else:
+            server = smtplib.SMTP(smtp_host, smtp_port, timeout=20)
+        with server:
+            if not use_ssl:
+                server.starttls()
+            server.login(smtp_user, smtp_pass)
+            server.sendmail(from_address, to_addresses, msg.as_string())
         
         print(f"[EMAIL] Sent to {to_addresses}: {subject}")
         return True
@@ -74,6 +130,28 @@ def build_deposit_email_html(
     brand_name = "BuildStack Construction" if brand == "construction" else "Broom Service"
     brand_color = "#f59e0b" if brand == "construction" else "#10b981"
     phone = "+1 (757) 846-9275" if brand == "construction" else "+1 (757) 908-7121"
+    ach_routing = _configured_bank_value(ach_routing)
+    ach_account = _configured_bank_value(ach_account)
+    ach_section = ""
+    customer_name = _esc(customer_name)
+    scope_description = _esc(scope_description)
+    schedule_url = _esc(schedule_url)
+    zelle_handle = _esc(zelle_handle)
+    ach_routing = _esc(ach_routing)
+    ach_account = _esc(ach_account)
+    bank_name = _esc(bank_name)
+    if ach_routing and ach_account:
+        ach_section = f'''
+            <div style="border: 1px solid #e0e0e0; border-radius: 8px; padding: 16px; margin: 12px 0;">
+                <h4 style="margin: 0 0 8px; color: {brand_color};">🏦 ACH / Bank Transfer</h4>
+                <table style="font-size: 14px; width: 100%;">
+                    <tr><td style="padding: 4px 0; color: #666;">Bank:</td><td style="padding: 4px 0; font-weight: bold;">{bank_name}</td></tr>
+                    <tr><td style="padding: 4px 0; color: #666;">Routing:</td><td style="padding: 4px 0; font-weight: bold; font-family: monospace;">{ach_routing}</td></tr>
+                    <tr><td style="padding: 4px 0; color: #666;">Account:</td><td style="padding: 4px 0; font-weight: bold; font-family: monospace;">{ach_account}</td></tr>
+                    <tr><td style="padding: 4px 0; color: #666;">Amount:</td><td style="padding: 4px 0; font-weight: bold;">${deposit_amount:,.2f}</td></tr>
+                    <tr><td style="padding: 4px 0; color: #666;">Memo:</td><td style="padding: 4px 0; font-weight: bold;">Quote #{quote_id}</td></tr>
+                </table>
+            </div>'''
     
     return f"""
 <!DOCTYPE html>
@@ -112,16 +190,7 @@ def build_deposit_email_html(
                 <p style="margin: 8px 0 0; color: #666; font-size: 13px;">Send ${deposit_amount:,.2f} with memo: <strong>Quote #{quote_id}</strong></p>
             </div>
             
-            <div style="border: 1px solid #e0e0e0; border-radius: 8px; padding: 16px; margin: 12px 0;">
-                <h4 style="margin: 0 0 8px; color: {brand_color};">🏦 ACH / Bank Transfer</h4>
-                <table style="font-size: 14px; width: 100%;">
-                    <tr><td style="padding: 4px 0; color: #666;">Bank:</td><td style="padding: 4px 0; font-weight: bold;">{bank_name}</td></tr>
-                    <tr><td style="padding: 4px 0; color: #666;">Routing:</td><td style="padding: 4px 0; font-weight: bold; font-family: monospace;">{ach_routing}</td></tr>
-                    <tr><td style="padding: 4px 0; color: #666;">Account:</td><td style="padding: 4px 0; font-weight: bold; font-family: monospace;">{ach_account}</td></tr>
-                    <tr><td style="padding: 4px 0; color: #666;">Amount:</td><td style="padding: 4px 0; font-weight: bold;">${deposit_amount:,.2f}</td></tr>
-                    <tr><td style="padding: 4px 0; color: #666;">Memo:</td><td style="padding: 4px 0; font-weight: bold;">Quote #{quote_id}</td></tr>
-                </table>
-            </div>
+{ach_section}
             
             <div style="text-align: center; margin: 24px 0;">
                 <a href="{schedule_url}" style="display: inline-block; background: {brand_color}; color: white; padding: 14px 32px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 16px;">
@@ -156,10 +225,10 @@ async def send_deposit_instructions(
 ) -> bool:
     """Send deposit instructions email to customer and owner."""
     
-    zelle_handle = os.getenv("ZELLE_HANDLE", "hello@bizstackperks.com")
-    ach_routing = os.getenv("ACH_ROUTING", "000000000")
-    ach_account = os.getenv("ACH_ACCOUNT", "000000000000")
-    bank_name = os.getenv("BANK_NAME", "BizStack Perks LLC")
+    zelle_handle = (os.getenv("ZELLE_HANDLE") or "hello@bizstackperks.com").strip() or "hello@bizstackperks.com"
+    ach_routing = _configured_bank_value(os.getenv("ACH_ROUTING", ""))
+    ach_account = _configured_bank_value(os.getenv("ACH_ACCOUNT", ""))
+    bank_name = (os.getenv("BANK_NAME") or "BizStack Perks LLC").strip() or "BizStack Perks LLC"
     
     html_body = build_deposit_email_html(
         customer_name=customer_name,
@@ -179,7 +248,8 @@ async def send_deposit_instructions(
     subject = f"{brand_name} — Quote #{quote_id} Deposit Instructions (${deposit_amount:,.2f})"
     
     # Send to customer + owner
-    recipients = [customer_email, OWNER_EMAIL]
+    owner_email = _env_value("OWNER_EMAIL", OWNER_EMAIL, "hello@bizstackperks.com")
+    recipients = [customer_email, owner_email]
     
     return await send_email(
         to_addresses=recipients,
@@ -201,6 +271,10 @@ async def send_negative_feedback_alert(
     """Send negative feedback alert to owner for immediate resolution."""
     
     brand_name = "BuildStack Construction" if brand == "construction" else "Broom Service"
+    customer_name = _esc(customer_name)
+    customer_email = _esc(customer_email)
+    feedback = _esc(feedback)
+    rating = max(1, min(5, int(rating)))
     
     html_body = f"""
 <!DOCTYPE html>
@@ -234,8 +308,9 @@ async def send_negative_feedback_alert(
 </html>
 """
     
+    owner_email = _env_value("OWNER_EMAIL", OWNER_EMAIL, "hello@bizstackperks.com")
     return await send_email(
-        to_addresses=[OWNER_EMAIL],
-        subject=f"[ALERT] {rating}-Star Feedback from {customer_name} — {brand_name}",
+        to_addresses=[owner_email],
+        subject=f"[ALERT] {rating}-Star Feedback from {_header_safe(customer_name)} — {brand_name}",
         html_body=html_body,
     )

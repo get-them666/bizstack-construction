@@ -119,63 +119,30 @@
     
     <script>
         // Cal.com Embed Configuration
-        const brand = "{{ brand }}";
-        const calcomSlug = brand === "construction" 
-            ? "{{ calcom_construction_slug }}" 
-            : "{{ calcom_broom_slug }}";
-        
-        // Initialize Cal.com embed
-        Cal("init", {
-            embedOrigin: "https://app.cal.com"
-        });
-        
-        // Configure inline embed
-        Cal.ns.inline("init", {
+        const brand = {{ brand|tojson }};
+        const calcomSlug = {{ (calcom_construction_slug if brand == 'construction' else calcom_broom_slug)|tojson }};
+        const prefillConfig = {{ (calcom_prefill if calcom_prefill is defined else {})|tojson }};
+
+        // Initialize Cal.com embed (standard default namespace API)
+        Cal("init", { origin: "https://app.cal.com" });
+
+        // Mount the inline embed with customer prefill forwarded by the iframe
+        Cal("inline", {
+            elementOrSelector: "#cal-embed",
             calLink: calcomSlug,
-            embedOrigin: "https://app.cal.com"
+            config: {
+                layout: "month_view",
+                ...prefillConfig
+            }
         });
-        
-        // Pre-fill customer data from quote
-        const prefillData = {
-            name: "{{ customer_name or '' }}",
-            email: "{{ customer_email or '' }}",
-            {% if quote_id %}
-            notes: "Quote #{{ quote_id }} | QREF:{{ access_token }} | {{ property_address }} | ZIP: {{ zip_code }} | {{ square_footage }} sqft" +
-                   {% if brand == 'construction' %}
-                   " | Project: {{ project_type or 'N/A' }} | Tier: {{ finish_tier or 'standard' }}"
-                   {% else %}
-                   " | {{ bedrooms or 0 }}BR/{{ bathrooms or 0 }}BA | Service: {{ service_type or 'turnover' }}"
-                   {% endif %}
-            {% endif %}
-        };
-        
-        // Mount the embed
-        Cal.ns.inline("ui", {
+
+        Cal("ui", {
             cssVarsPerTheme: {
                 light: { "cal-brand": brand === "construction" ? "#f59e0b" : "#10b981" },
                 dark: { "cal-brand": "#f59e0b" }
             },
             hideEventTypeDetails: false,
             layout: "month_view"
-        });
-        
-        // Pre-fill form fields once loaded
-        window.addEventListener('message', function(event) {
-            if (event.data && event.data.type === 'cal:embed:ready') {
-                const iframe = document.querySelector('#cal-embed iframe');
-                if (iframe && iframe.contentWindow) {
-                    iframe.contentWindow.postMessage({
-                        type: 'cal:prefill',
-                        data: prefillData
-                    }, '*');
-                }
-            }
-        });
-        
-        // Mount into container
-        Cal.ns.inline("inline", {
-            elementOrSelector: "#cal-embed",
-            embedOrigin: "https://app.cal.com"
         });
     </script>
 </body>

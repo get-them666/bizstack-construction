@@ -74,6 +74,68 @@ def test_nobody_is_an_actor_without_a_session():
         {"role": "crew", "id": 10, "name": "Bob"}
 
 
+class _PagedCursor:
+    def __init__(self, rows):
+        self._rows = rows
+        self._current = []
+        self.queries = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def execute(self, sql, params):
+        after_id, limit = params
+        self.queries.append((sql, params))
+        self._current = [r for r in self._rows if r["id"] > after_id][:limit]
+
+    def fetchall(self):
+        return list(self._current)
+
+
+class _PagedConn:
+    def __init__(self, rows):
+        self.rows = rows
+        self.cursor_obj = _PagedCursor(rows)
+
+    def cursor(self):
+        return self.cursor_obj
+
+
+def test_incremental_list_after_does_not_stall_behind_invisible_messages(monkeypatch):
+    monkeypatch.setattr(tm, "ensure_schema", lambda conn, force=False: None)
+    rows = [
+        {
+            "id": i,
+            "kind": "dm",
+            "author_role": "admin",
+            "author_id": 1,
+            "author_name": "Shaun",
+            "recipient_role": "crew",
+            "recipient_id": 11,
+            "recipient_name": "Carl",
+            "body": f"private {i}",
+            "created_at": None,
+        }
+        for i in range(2, 203)
+    ]
+    rows.append({
+        "id": 203,
+        "kind": "announcement",
+        "author_role": "admin",
+        "author_id": 1,
+        "author_name": "Shaun",
+        "body": "Rain day",
+        "created_at": None,
+    })
+    conn = _PagedConn(rows)
+    got = tm.list_after(conn, 1, BOB, limit=2)
+    assert [m["id"] for m in got] == [203]
+    assert len(conn.cursor_obj.queries) == 2
+
+
 # --- the wire, against a scratch database --------------------------------------
 
 DB = os.getenv("TEAM_MESSAGES_TEST_DB", "")
@@ -124,10 +186,11 @@ def test_round_trip_over_http_and_websocket(monkeypatch):
 
     client = TestClient(main.app)
     try:
-        # Anonymous socket is refused.
-        with pytest.raises(Exception):
-            with client.websocket_connect("/ws/messages"):
-                pass
+        # Anonymous socket is accepted then closed with 1008 (browser gets 1008, not 1006).
+        with client.websocket_connect("/ws/messages") as anon_ws:
+            with pytest.raises(Exception) as denied:
+                anon_ws.receive_json()
+            assert getattr(denied.value, "code", None) == 1008
 
         # Bob (crew) connects, then the owner DMs Bob -- Bob gets it live, Carl does not.
         with client.websocket_connect("/ws/messages", cookies={"who": "bob"}) as bob_ws, \

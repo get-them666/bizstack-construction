@@ -89,15 +89,27 @@ def prepare_image(data: bytes) -> tuple[bytes, str]:
         )
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
-    quality = JPEG_START_QUALITY
-    encoded = b""
-    while quality >= JPEG_MIN_QUALITY:
-        out = io.BytesIO()
-        img.save(out, format="JPEG", quality=quality, optimize=True)
-        encoded = out.getvalue()
-        if len(encoded) <= MAX_ENCODED_BYTES:
-            break
-        quality -= 10
+
+    def _encode(current):
+        quality = JPEG_START_QUALITY
+        encoded_bytes = b""
+        while True:
+            out = io.BytesIO()
+            current.save(out, format="JPEG", quality=quality, optimize=True)
+            encoded_bytes = out.getvalue()
+            if len(encoded_bytes) <= MAX_ENCODED_BYTES or quality <= JPEG_MIN_QUALITY:
+                return encoded_bytes
+            quality = max(JPEG_MIN_QUALITY, quality - 10)
+
+    encoded = _encode(img)
+    while len(encoded) > MAX_ENCODED_BYTES and max(img.size) > 400:
+        img = img.resize(
+            (max(1, int(img.width * 0.75)), max(1, int(img.height * 0.75))),
+            _lanczos(Image),
+        )
+        encoded = _encode(img)
+    if len(encoded) > MAX_ENCODED_BYTES:
+        return b"", "image/jpeg"
     return encoded, "image/jpeg"
 
 
@@ -166,6 +178,9 @@ def annotate(data: bytes) -> dict | None:
     if not key or not data:
         return None
     prepared, _mime = prepare_image(data)
+    if not prepared:
+        print("[vision] image preparation failed or exceeded the payload cap", flush=True)
+        return None
     payload = {
         "requests": [
             {
@@ -193,6 +208,9 @@ def annotate(data: bytes) -> dict | None:
         return None
     except Exception as exc:
         print(f"[vision] annotate failed: {exc}", flush=True)
+        return None
+    if not isinstance(body, dict):
+        print("[vision] annotate returned a non-object response", flush=True)
         return None
     responses = body.get("responses") or []
     if not responses:

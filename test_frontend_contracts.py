@@ -232,5 +232,10 @@ def test_static_js_parses(path):
     )
 
 
+def test_crew_app_renders_photo_urls_only_after_html_escaping():
+    source = _read("app.html")
+    assert "escapeHtml(p.url)" in source
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

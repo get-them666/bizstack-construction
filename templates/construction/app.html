@@ -1092,7 +1092,7 @@
                     const card = document.createElement('div');
                     card.className = 'bg-white rounded-xl overflow-hidden border border-slate-200';
                     card.innerHTML = `
-                        <img src="${p.url}" alt="job photo" loading="lazy" class="w-full h-28 object-cover">
+                        <img src="${escapeHtml(p.url)}" alt="job photo" loading="lazy" class="w-full h-28 object-cover">
                         <div class="px-2 py-1.5">
                             <p class="text-[11px] font-bold text-slate-700">${escapeHtml(p.caption || 'Job photo')}${p.is_punchlist ? ' <span class="text-red-500">⚠</span>' : ''}</p>
                             <p class="text-[10px] text-slate-400">${escapeHtml(p.crew_name || '')} · ${escapeHtml(p.created_at ? p.created_at.slice(0, 10) : '')}</p>

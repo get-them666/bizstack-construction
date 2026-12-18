@@ -54,6 +54,7 @@ def _stub(monkeypatch, resp):
 @pytest.fixture
 def configured(monkeypatch):
     monkeypatch.setenv("PDL_API_KEY", "x" * 64)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/unused")
     enrichment.SCHEMA_READY = False
 
 
@@ -215,3 +216,200 @@ def test_200_zero_results_is_still_the_only_miss(configured, monkeypatch):
     out = enrichment._enrich_address("4701 Winthrop Street, Norfolk, VA 23513")
     assert out == {}
     assert "_provider_error" not in out
+
+
+# ── batch enrichment must not stamp provider faults as successful ──────────
+
+class _EnrichCur:
+    def __init__(self, db):
+        self.db = db
+        self._rows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.db.queries.append((sql, params))
+        if sql.strip().upper().startswith("SELECT"):
+            self._rows = list(self.db.rows)
+        else:
+            self._rows = []
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class _EnrichDB:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.queries = []
+        self.commits = 0
+
+    def cursor(self):
+        return _EnrichCur(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def close(self):
+        pass
+
+
+def _stub_count(monkeypatch, resp):
+    import sys
+    import types
+
+    calls = []
+    mod = types.ModuleType("peopledatalabs")
+
+    class PDLPY:
+        def __init__(self, api_key=""):
+            outer = self
+
+            class _Person:
+                def search(self_inner, **kwargs):
+                    calls.append(kwargs)
+                    return resp
+
+            outer.person = _Person()
+
+    mod.PDLPY = PDLPY
+    monkeypatch.setitem(sys.modules, "peopledatalabs", mod)
+    return calls
+
+
+def _permit_row(lead_id, address="123 Main St, Norfolk, VA 23513"):
+    return {
+        "id": lead_id, "name": "Test Customer", "email": "", "phone": "",
+        "address": address, "analysis_json": None,
+    }
+
+
+@pytest.mark.parametrize("status", [401, 403, 400, 429, 500])
+def test_pending_dry_run_aborts_on_provider_fault(configured, monkeypatch, status):
+    db = _EnrichDB([_permit_row(1), _permit_row(2)])
+    monkeypatch.setattr(enrichment.psycopg, "connect", lambda *a, **k: db)
+    calls = _stub_count(monkeypatch, _Resp(status, {"status": status}))
+    enrichment.LAST_RUN.clear()
+
+    assert enrichment.enrich_pending_leads(limit=5, dry_run=True) == 0
+
+    assert enrichment.LAST_RUN["hits"] == 0
+    assert enrichment.LAST_RUN["misses"] == 0
+    assert enrichment.LAST_RUN["cost_usd"] == 0
+    assert enrichment.LAST_RUN.get("error")
+    assert len(calls) == 1, "a provider fault must abort before spending on row 2"
+    selects = [sql for sql, _ in db.queries if "SELECT id, name" in sql]
+    assert selects and all("COALESCE(analysis_json::text, '')" in sql for sql in selects)
+    assert not any(sql.strip().upper().startswith("UPDATE") for sql, _ in db.queries)
+
+
+@pytest.mark.parametrize("status,flag", [(401, "_auth_failed"), (429, "_provider_error")])
+def test_pending_real_run_never_stamps_enriched_on_fault(
+        configured, monkeypatch, status, flag):
+    db = _EnrichDB([_permit_row(1), _permit_row(2)])
+    monkeypatch.setattr(enrichment.psycopg, "connect", lambda *a, **k: db)
+    calls = _stub_count(monkeypatch, _Resp(status, {"status": status}))
+
+    assert enrichment.enrich_pending_leads(limit=5, dry_run=False) == 0
+
+    assert len(calls) == 1
+    assert db.commits == 0
+    assert not any(sql.strip().upper().startswith("UPDATE") for sql, _ in db.queries)
+    out = enrichment._enrich_address("123 Main St, Norfolk, VA 23513")
+    assert out.get(flag) is True
+
+
+@pytest.mark.parametrize("status", [401, 400, 429])
+def test_str_enrichment_aborts_on_address_provider_fault(configured, monkeypatch, status):
+    row = {
+        "id": 7, "name": "Test Host", "email": "", "phone": "",
+        "address": "123 Main St, Norfolk, VA 23513",
+        "analysis_json": '{"host_name": "Test Host", "market": "Norfolk"}',
+    }
+    db = _EnrichDB([row])
+    monkeypatch.setattr(enrichment.psycopg, "connect", lambda *a, **k: db)
+    calls = _stub_count(monkeypatch, _Resp(status, {"status": status}))
+
+    assert enrichment.enrich_str_leads(limit=5) == 0
+
+    assert len(calls) == 1, "must abort instead of falling through to name+market"
+    assert db.commits == 0
+    assert not any(sql.strip().upper().startswith("UPDATE") for sql, _ in db.queries)
+    selects = [sql for sql, _ in db.queries if "SELECT id, name" in sql]
+    assert selects and all("COALESCE(analysis_json::text, '')" in sql for sql in selects)
+
+
+def test_str_enrichment_aborts_on_name_provider_fault(configured, monkeypatch):
+    row = {
+        "id": 8, "name": "Test Host", "email": "", "phone": "", "address": "",
+        "analysis_json": '{"host_name": "Test Host", "market": "Norfolk"}',
+    }
+    db = _EnrichDB([row])
+    monkeypatch.setattr(enrichment.psycopg, "connect", lambda *a, **k: db)
+    calls = _stub_count(monkeypatch, _Resp(401, AUTH_BODY))
+
+    assert enrichment.enrich_str_leads(limit=5) == 0
+
+    assert len(calls) == 1
+    assert db.commits == 0
+    assert not any(sql.strip().upper().startswith("UPDATE") for sql, _ in db.queries)
+
+
+def test_enrich_name_checks_status_and_escapes_values(configured, monkeypatch):
+    _stub_count(monkeypatch, _Resp(401, AUTH_BODY))
+    out = enrichment._enrich_name("Test Person", "Norfolk")
+    assert out.get("_auth_failed") is True
+
+    _stub_count(monkeypatch, _Resp(429, {"status": 429}))
+    out = enrichment._enrich_name("Test Person", "Norfolk")
+    assert out.get("_provider_error") is True
+
+    resp = _Resp(200, {
+        "total": 1,
+        "data": [{
+            "first_name": "Test", "last_name": "Person",
+            "emails": [{"address": "host@example.com"}],
+            "phone_numbers": [{"number": "+15555550100"}],
+        }],
+    })
+    calls = _stub_count(monkeypatch, resp)
+    hit = enrichment._enrich_name('Test "Person"', "Nor\\folk")
+    assert hit["email"] == "host@example.com"
+    sql = calls[0]["sql"]
+    assert 'Test \\"Person\\"' in sql
+    assert "Nor\\\\folk" in sql
+
+
+def test_enrich_address_escapes_address_and_rejects_malformed_payloads(configured, monkeypatch):
+    calls = _stub_count(monkeypatch, _Resp(200, {"total": 0, "data": []}))
+    enrichment._enrich_address('123 "Main" St\\A')
+    sql = calls[0]["sql"]
+    assert '123 \\"Main\\" St\\\\A' in sql
+
+    for payload in (["not", "a", "dict"], {"total": 1, "data": []},
+                    {"total": 1, "data": ["bad"]}, {"total": 1}):
+        _stub(monkeypatch, _Resp(200, payload))
+        assert enrichment._enrich_address("123 Main St") == {}
+
+
+def test_enrich_name_rejects_malformed_payloads(configured, monkeypatch):
+    for payload in (["not", "a", "dict"], {"total": 1, "data": []},
+                    {"total": 1, "data": [None]}, {"total": 1}):
+        _stub(monkeypatch, _Resp(200, payload))
+        assert enrichment._enrich_name("Test Person", "Norfolk") == {}
+
+
+@pytest.mark.parametrize("raw", ["null", "[]", '"text"'])
+def test_address_from_lead_tolerates_non_dict_analysis_json(raw):
+    assert enrichment._address_from_lead(
+        {"address": "", "analysis_json": raw}) == ""
+    assert enrichment._address_from_lead(
+        {"address": "", "analysis_json": '{"address":"123 Main St","city":"Norfolk"}'}
+    ) == "123 Main St, Norfolk"

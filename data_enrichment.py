@@ -101,12 +101,13 @@ def providers() -> dict:
     }
 
 
-def lookup_address(db, raw_address: str, cur) -> dict:
+def lookup_address(db, raw_address: str, cur, allow_paid: bool = True) -> dict:
     """Run the waterfall for one address. Never raises; returns a reason instead.
 
     The returned dict always has "name", "email", "phone" (possibly empty) and
     "steps", the ordered record of what each provider did, so a run can explain
-    itself instead of just printing a count.
+    itself instead of just printing a count. allow_paid=False stops before the
+    billable Skip Sherpa call (used by report's dry run).
     """
     parsed = skiptrace_service.parse_address(raw_address)
     out = {"name": "", "email": "", "phone": "", "steps": [], "why": ""}
@@ -139,48 +140,63 @@ def lookup_address(db, raw_address: str, cur) -> dict:
         out["steps"].append(f"skiptrace: error {str(exc)[:90]}")
 
     if (is_placeholder_email(out["email"]) or not out["phone"]) and skip_sherpa_service.configured():
-        if not zipcode:
+        if not allow_paid:
+            out["steps"].append("skip_sherpa: skipped (dry run — paid lookup not performed)")
+        elif not zipcode:
             # Free, and it stands between us and a billed wrong-door match.
             import zip_lookup
             try:
                 zipcode = str(zip_lookup.lookup_zip(street, city, state).get("zipcode") or "")
             except Exception:
                 zipcode = ""
-        if not zipcode:
-            out["steps"].append("skip_sherpa: skipped (no ZIP — never bill a guess)")
-        else:
-            failed = False
-            try:
-                trace = skip_sherpa_service.trace(street, city, state, zipcode)
-            except Exception as exc:
-                # One line, not two. This used to append "error" and then fall
-                # through to "no owner (…)", so a single 429 printed twice per
-                # address and read like two separate faults.
-                failed = True
-                trace = {"ok": False, "found": False, "message": str(exc)[:160]}
-                out["steps"].append(f"skip_sherpa: {trace['message']}")
-            if failed:
-                pass
-            elif trace.get("ok") or trace.get("found"):
-                emails = trace.get("emails") or []
-                preferred = str(trace.get("preferred_phone") or trace.get("raw_phone") or "").strip()
-                owner_name = str(trace.get("owner") or "").strip()
-                if not out["name"] and owner_name and not skiptrace_service.is_placeholder_name(owner_name):
-                    out["name"] = owner_name
-                if is_placeholder_email(out["email"]) and emails:
-                    out["email"] = str(emails[0])
-                if not out["phone"] and preferred:
-                    out["phone"] = preferred
-                if trace.get("found"):
-                    out["steps"].append("skip_sherpa: contact")
-                elif trace.get("owner_found"):
-                    out["steps"].append("skip_sherpa: name only (no phone/email)")
-                else:
-                    out["steps"].append("skip_sherpa: no owner")
+            if not zipcode:
+                out["steps"].append("skip_sherpa: skipped (no ZIP — never bill a guess)")
             else:
-                out["steps"].append(f"skip_sherpa: no owner ({(trace.get('message') or '')[:60]})")
+                _run_sherpa(out, street, city, state, zipcode)
+        else:
+            _run_sherpa(out, street, city, state, zipcode)
 
     return out
+
+
+def _run_sherpa(out: dict, street: str, city: str, state: str, zipcode: str) -> None:
+    failed = False
+    try:
+        trace = skip_sherpa_service.trace(street, city, state, zipcode)
+        if not isinstance(trace, dict):
+            trace = {"ok": False, "found": False, "message": "empty provider response"}
+            failed = True
+    except Exception as exc:
+        # One line, not two. This used to append "error" and then fall
+        # through to "no owner (…)", so a single 429 printed twice per
+        # address and read like two separate faults.
+        failed = True
+        trace = {"ok": False, "found": False, "message": str(exc)[:160]}
+        out["steps"].append(f"skip_sherpa: {trace['message']}")
+    if failed:
+        if not out["steps"] or not out["steps"][-1].startswith("skip_sherpa:"):
+            out["steps"].append(f"skip_sherpa: {trace.get('message') or 'provider error'}")
+        return
+    out["sherpa_lookup"] = True
+    if trace.get("ok") or trace.get("found"):
+        emails = trace.get("emails") or []
+        preferred = str(trace.get("preferred_phone") or trace.get("raw_phone") or "").strip()
+        owner_name = str(trace.get("owner") or "").strip()
+        if not out["name"] and owner_name and not skiptrace_service.is_placeholder_name(owner_name):
+            out["name"] = owner_name
+        if is_placeholder_email(out["email"]) and emails:
+            out["email"] = str(emails[0])
+        if not out["phone"] and preferred:
+            out["phone"] = preferred
+        if trace.get("found"):
+            out["steps"].append("skip_sherpa: contact")
+        elif trace.get("owner_found"):
+            out["steps"].append("skip_sherpa: name only (no phone/email)")
+        else:
+            out["steps"].append("skip_sherpa: no owner")
+    else:
+        out["steps"].append(
+            f"skip_sherpa: no owner ({(trace.get('message') or '')[:60]})")
 
 
 def merge(lead, found) -> dict:
@@ -243,16 +259,28 @@ def select_candidates(db, source: str, limit: int) -> list:
         return cur.fetchall()
 
 
+_CANDIDATE_COLUMNS = ("id", "name", "email", "phone", "address", "source", "status")
+
+
+def _as_candidate(row) -> dict:
+    if isinstance(row, dict):
+        return row
+    if isinstance(row, (tuple, list)):
+        return dict(zip(_CANDIDATE_COLUMNS, row))
+    return dict(row)
+
+
 def report(candidates, db, commit: bool) -> int:
     stats = {"examined": 0, "skipped_reachable": 0, "no_address": 0, "enriched": 0,
              "name_only": 0, "unchanged": 0, "written": 0}
     lines = []
-    for lead in candidates:
+    for raw_lead in candidates:
+        lead = _as_candidate(raw_lead)
         stats["examined"] += 1
         if classify_reachable(lead):
             stats["skipped_reachable"] += 1
             continue
-        found = lookup_address(db, lead.get("address"), None)
+        found = lookup_address(db, lead.get("address"), None, allow_paid=commit)
         merged = merge(lead, found)
         if not merged["changed"]:
             stats["unchanged"] += 1

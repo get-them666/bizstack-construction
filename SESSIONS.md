@@ -4731,3 +4731,20 @@ SIGNALWIRE_* all set ✓
 
 **Follow-up:** manually upload the two >20MB files (IFB drawings + site survey photos) to each bid card; confirm due date/contact details; review/adjust takeoff quantities against drawings before sending.
 
+## 2026-12-17 - Full application audit fixes (quote engine, Crew PWA, enrichment/estimating/vision/bid costing)
+
+### Changes
+- Quote-engine app (`main.py`, `schemas.py`, `services/email_service.py`, `services/vision_analyzer.py`, `team_messages.py`, admin/public templates): validated API payloads, persisted reanalysis updates, hardened pricing-rule aliases/scalars, escaped email ACH config values, fixed team-message paging, added Cal.com embed prefill, validated photo uploads, corrected sitemap/schedule/admin/marketing handling, and reported unimplemented social publishing as saved draft/failure instead of success.
+- Construction/Auth/Crew (`construction_main.py`, `templates/construction/*`): fixed photo timestamp/URL handling, blocked unassigned jobs, removed inline-JS name interpolation, validated and throttled PIN endpoints, closed unauthenticated message WebSocket with 1008, hardened bank/remove endpoints, enforced crew feature gates, fixed pay-status check, removed dead manual-hours form, and null-guarded legacy dates.
+- Enrichment (`lead_enrich_loop.py`, `enrichment.py`, `data_enrichment.py`): removed empty `NOT IN ()` SQL, accepted tuple rows, returned summaries on DB connection failure, stopped counting skipped/failed Sherpa steps as paid lookups, never called paid Skip Sherpa on report dry runs, aborted PDL runs on provider/auth faults without stamping `enriched`, coerced `analysis_json` NULL/non-dict safely, escaped PDL SQL values, and guarded malformed trace/payload shapes.
+- Estimating/vision (`estimating_service.py`, `vision_quote.py`, `google_vision.py`, `services/pricing_engine.py`): safe coercion for manual sqft/property data, carpet pricing per sq yd, assumption flag derived from model kind, confidence weighted by absolute label score, token-boundary condition cues, malformed sqft fallback, explicit percentage add-ons, studio bedroom count, no double deep-clean upgrade, JPEG quality floor including 35, oversized output rejection, and non-object Vision response guard.
+- Bid costing/invoicing (`bid_costing.py`, `construction_main.py`): analytics margin gated on real cost and portfolio totals over priced jobs only; invalid collected amounts rejected (400 at route); unique default invoice numbers per bid; board cost snapshots still read `bid_costs` when time tables are absent.
+- Added/extended regression tests: `test_quote_engine_audit.py`, `test_crew_app_audit.py`, `test_estimating_vision_audit.py`, `test_lead_enrich_loop.py`, `test_pdl_auth_failure.py`, `test_team_messages.py`, `test_frontend_contracts.py`, `test_bid_costing_integrity.py`, `test_bid_invoicing.py`.
+
+### Validation
+- Targeted audit suites: 227 passed, 1 skipped.
+- Full pytest: **1,577 passed, 70 skipped, 53 errors, 0 failed**; all 53 errors are the pre-existing local PostgreSQL setup failures in `test_leads_pipeline.py` (26) and `test_ledger.py` (27) because no local Postgres/CLI tools are available.
+- Required template group (`test_template_js.py`, `test_site_smoke.py`, `test_frontend_contracts.py`): 10 passed, 4 skipped (`test_template_js.py` skips because `node` is not on PATH; earlier `jsc` fallback parsed all templates with zero failures).
+- All modified/new Python files pass `py_compile`; pyflakes shows no undefined names or syntax errors (pre-existing unused imports/locals only); `git diff --check` clean; construction brand grep for Broom numbers clean; `.env` remains byte-identical to `.env.example`; untracked `quote_engine.db` removed.
+- No commit, push, production access, or deployment performed. No real outbound email/SMS/AI or paid lookup calls made.
+

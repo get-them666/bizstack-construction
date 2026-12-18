@@ -339,6 +339,212 @@ def test_pdl_is_out_of_the_waterfall():
     assert not hasattr(data_enrichment, "enrichment")
 
 
+# --- audit regressions ------------------------------------------------------
+
+def test_select_batch_sql_has_no_empty_not_in_clause():
+    db = _Db(cursor=_Cur(rows=[]))
+    loop.select_batch(db, 5)
+    sql, _ = db._cur.executed[0]
+    assert "NOT IN ()" not in sql
+    assert sql.count("NOT IN") == 1
+
+
+def test_run_once_connection_failure_returns_summary_instead_of_raising(monkeypatch):
+    monkeypatch.setenv("DISABLE_LEAD_ENRICH", "false")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/unused")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(loop.psycopg, "connect", _boom)
+    result = loop.run_once()
+    assert result["examined"] == 0
+    assert "run failed" in result["skipped"]
+    assert "RuntimeError" in result["skipped"]
+
+
+def test_run_once_accepts_plain_tuple_rows(monkeypatch):
+    monkeypatch.setenv("DISABLE_LEAD_ENRICH", "false")
+
+    class _TupleCur:
+        def __init__(self):
+            self.rows = []
+            self.rowcount = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            self.rowcount = 1
+            if "SELECT value FROM app_settings" in sql:
+                self.rows = [(None,)]
+            elif "NOT EXISTS" in sql:
+                self.rows = [(901, "Ready Lead", "ready@example.com", "",
+                              "1 READY RD, Norfolk, VA 23510", "permit_finder",
+                              "new", None)]
+            elif "FROM leads" in sql and "ORDER BY id DESC LIMIT" in sql:
+                self.rows = [(902, "Stale Lead", "", "",
+                              "2 STALE RD, Norfolk, VA 23510", "permit_finder",
+                              "new", None)]
+            else:
+                self.rows = []
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+    class _TupleDb:
+        def __init__(self):
+            self._cur = _TupleCur()
+
+        def cursor(self):
+            return self._cur
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    import skiptrace_service
+    monkeypatch.setattr(skiptrace_service, "backfill_lead_zips",
+                        lambda *a, **k: {"resolved": 0, "examined": 0})
+    monkeypatch.setattr(loop.data_enrichment, "lookup_address",
+                        lambda *a, **k: {"name": "", "email": "", "phone": "",
+                                         "steps": []})
+    monkeypatch.setattr(loop, "record_health", lambda *a, **k: None)
+    monkeypatch.setattr(loop.auto_reply, "_review_mode", lambda: True)
+
+    result = loop.run_once(db=_TupleDb(), force=True)
+
+    assert result["ready"] == 1
+    assert result["examined"] == 1
+    assert result["drafts"] == 1
+    assert result["unchanged"] == 1
+    assert result["skipped"] == ""
+
+
+def test_run_once_counts_only_real_sherpa_lookups(monkeypatch):
+    monkeypatch.setenv("DISABLE_LEAD_ENRICH", "false")
+    monkeypatch.delenv("LEAD_ENRICH_MAX", raising=False)
+
+    lead = {"id": 5, "name": "Test Lead", "email": "", "phone": "",
+            "address": "123 Main St, Norfolk, VA", "source": "permit_finder",
+            "status": "new", "draft_reply": None}
+
+    class _Cur:
+        def __init__(self):
+            self.rows = []
+            self.rowcount = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            if "SELECT value FROM app_settings" in sql:
+                self.rows = [{"value": None}]
+            elif "NOT EXISTS" in sql:
+                self.rows = []
+            elif "FROM leads" in sql and "ORDER BY id DESC LIMIT" in sql:
+                self.rows = [lead]
+            else:
+                self.rows = []
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+    class _Db2(_Db):
+        def __init__(self):
+            super().__init__(cursor=_Cur())
+
+    import skiptrace_service
+    monkeypatch.setattr(skiptrace_service, "backfill_lead_zips",
+                        lambda *a, **k: {"resolved": 0, "examined": 0})
+    monkeypatch.setattr(loop, "record_health", lambda *a, **k: None)
+    monkeypatch.setattr(loop.data_enrichment, "lookup_address",
+                        lambda *a, **k: {"name": "", "email": "", "phone": "",
+                                         "steps": ["skip_sherpa: skipped (no ZIP — never bill a guess)"]})
+    skipped = loop.run_once(db=_Db2(), force=True)
+    assert skipped["examined"] == 1
+    assert skipped["sherpa_lookups"] == 0
+
+    monkeypatch.setattr(loop.data_enrichment, "lookup_address",
+                        lambda *a, **k: {"name": "", "email": "", "phone": "",
+                                         "steps": ["skip_sherpa: no owner (not found)"],
+                                         "sherpa_lookup": True})
+    counted = loop.run_once(db=_Db2(), force=True)
+    assert counted["sherpa_lookups"] == 1
+
+
+def test_lookup_address_tolerates_empty_or_failing_trace(monkeypatch):
+    monkeypatch.setattr(data_enrichment.skip_sherpa_service, "configured", lambda: True)
+    monkeypatch.setattr(data_enrichment.skiptrace_service, "lookup",
+                        lambda *a, **kw: {})
+    monkeypatch.setattr(data_enrichment.skip_sherpa_service, "trace",
+                        lambda *a, **kw: None)
+    out = data_enrichment.lookup_address(
+        _Db(), "123 Main Street, Norfolk, VA 23510", None)
+    assert not out.get("sherpa_lookup")
+    assert any("empty provider response" in s for s in out["steps"])
+
+    def _raise(*a, **kw):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(data_enrichment.skip_sherpa_service, "trace", _raise)
+    out = data_enrichment.lookup_address(
+        _Db(), "123 Main Street, Norfolk, VA 23510", None)
+    assert not out.get("sherpa_lookup")
+    assert any("provider down" in s for s in out["steps"])
+
+
+def test_dry_run_report_never_calls_paid_sherpa(monkeypatch):
+    calls = []
+
+    def _trace(*args, **kwargs):
+        calls.append(args)
+        return {"found": True, "emails": ["owner@example.com"]}
+
+    monkeypatch.setattr(data_enrichment.skip_sherpa_service, "configured", lambda: True)
+    monkeypatch.setattr(data_enrichment.skip_sherpa_service, "trace", _trace)
+    monkeypatch.setattr(data_enrichment.skiptrace_service, "lookup",
+                        lambda *a, **kw: {})
+    lead = {
+        "id": 1, "name": "Test Customer", "email": "", "phone": "",
+        "address": "123 Main Street, Norfolk, VA 23510",
+        "source": "permit_finder", "status": "new",
+    }
+    assert data_enrichment.report([lead], _Db(), commit=False) == 0
+    assert calls == []
+
+    out = data_enrichment.lookup_address(
+        _Db(), "123 Main Street, Norfolk, VA 23510", None, allow_paid=False)
+    assert calls == []
+    assert any("dry run" in s for s in out["steps"])
+
+
+def test_report_accepts_tuple_candidate_rows(monkeypatch):
+    monkeypatch.setattr(data_enrichment, "lookup_address",
+                        lambda db, addr, cur, allow_paid=True: {
+                            "name": "", "email": "", "phone": "", "steps": []})
+    row = (1, "Test Customer", "", "", "123 Main St, Norfolk, VA 23510",
+           "permit_finder", "new")
+    assert data_enrichment.report([row], _Db(), commit=False) == 0
+
+
 # --- drafting, not sending --------------------------------------------------
 
 def test_first_touch_draft_carries_the_business_line_only():

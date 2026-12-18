@@ -62,3 +62,36 @@ def test_board_numbers_do_not_double_count_manual_labor():
     assert "SUM(actual) FILTER (WHERE category <> 'labor')" in cost_sql
     labor_sql = db.queries[-2][0]
     assert "t.status <> 'rejected'" in labor_sql
+
+
+def test_board_numbers_still_reads_bid_costs_without_time_tables():
+    db = _Db([
+        {"t": False},
+        [{"bid_id": 7, "actual": 250, "estimated": 1000}],
+    ])
+    result = bid_costing.board_numbers(db)
+    assert result[7] == {"labor": 0.0, "other": 250.0,
+                         "estimated": 1000.0, "actual": 250.0}
+    assert any("FROM bid_costs" in sql for sql, _ in db.queries)
+
+
+def test_analytics_does_not_report_margin_on_unpriced_won_jobs():
+    db = _Db([
+        [{"status": "won", "n": 2, "amt": 110000}],
+        {"t": True}, {"t": True}, {"t": True},
+        [
+            {"id": 1, "name": "Unpriced", "trade": "Framing",
+             "revenue": 100000, "won_date": None, "cost": 0},
+            {"id": 2, "name": "Priced", "trade": "Framing",
+             "revenue": 10000, "won_date": None, "cost": 8000},
+        ],
+        [],
+    ])
+    result = bid_costing.analytics(db)
+    assert result["won_jobs"][0]["margin"] is None
+    assert result["won_jobs"][0]["margin_pct"] is None
+    assert result["won_jobs"][1]["margin"] == 2000.0
+    assert result["portfolio_revenue"] == 10000.0
+    assert result["portfolio_cost"] == 8000.0
+    assert result["portfolio_margin"] == 2000.0
+    assert result["portfolio_margin_pct"] == 20.0

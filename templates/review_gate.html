@@ -135,6 +135,19 @@
         }
         
         // Handle HTMX response for feedback form
+        function showFeedbackError(evt) {
+            const target = document.getElementById('feedback-result');
+            if (!target) return;
+            let message = 'Could not send feedback. Please try again.';
+            try {
+                const data = JSON.parse((evt.detail && evt.detail.xhr && evt.detail.xhr.response) || '{}');
+                message = data.detail || data.error || message;
+            } catch (e) {}
+            target.textContent = message;
+            target.className = 'mt-4 text-sm text-red-600';
+        }
+        document.body.addEventListener('htmx:responseError', showFeedbackError);
+        document.body.addEventListener('htmx:sendError', showFeedbackError);
         document.body.addEventListener('htmx:afterSwap', function(evt) {
             if (evt.detail.target.id === 'feedback-result') {
                 try {

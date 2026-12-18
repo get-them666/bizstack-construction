@@ -142,6 +142,12 @@ def select_batch(db, limit: int) -> list:
     # spent the daily cap on rows that could never resolve. Permits, inbound
     # forms and other address-bearing sources are the only useful inputs.
     social = ()
+    social_clause = ""
+    if social:
+        social_clause = (
+            "  AND LOWER(COALESCE(source, '')) NOT IN ("
+            + ",".join(["%s"] * len(social)) + ") "
+        )
     sql = (
         "SELECT id, name, email, phone, address, source, status, draft_reply "
         "FROM leads "
@@ -150,9 +156,8 @@ def select_batch(db, limit: int) -> list:
         "  AND COALESCE(TRIM(phone), '') = '' "
         "  AND LOWER(COALESCE(status, 'new')) NOT IN ("
         + ",".join(["%s"] * len(dead)) + ") "
-        "  AND LOWER(COALESCE(source, '')) NOT IN ("
-        + ",".join(["%s"] * len(social)) + ") "
-        "ORDER BY id DESC LIMIT %s"
+        + social_clause
+        + "ORDER BY id DESC LIMIT %s"
     )
     with db.cursor() as cur:
         cur.execute(sql, (*dead, *social, limit))
@@ -190,6 +195,18 @@ def select_email_ready(db, limit: int) -> list:
     with db.cursor() as cur:
         cur.execute(sql, (*dead, limit))
         return cur.fetchall()
+
+
+_LEAD_COLUMNS = ("id", "name", "email", "phone", "address", "source", "status", "draft_reply")
+
+
+def _row_dict(row) -> dict:
+    """Normalize dict_row and plain tuple rows for batch/CLI callers."""
+    if isinstance(row, dict):
+        return row
+    if isinstance(row, (tuple, list)):
+        return dict(zip(_LEAD_COLUMNS, row))
+    return dict(row)
 
 
 def _already_ran_today(db) -> bool:
@@ -248,7 +265,11 @@ def run_once(db=None, force: bool = False, limit=None) -> dict:
         if not db_url:
             summary["skipped"] = "DATABASE_URL is not set"
             return summary
-        db = psycopg.connect(db_url, row_factory=dict_row)
+        try:
+            db = psycopg.connect(db_url, row_factory=dict_row)
+        except Exception as exc:
+            summary["skipped"] = f"run failed: {type(exc).__name__}: {exc}"
+            return summary
 
     try:
         if not force and _already_ran_today(db):
@@ -284,8 +305,8 @@ def run_once(db=None, force: bool = False, limit=None) -> dict:
         # Ready leads run first so a quota error cannot hold them back.
         email_ready = select_email_ready(db, cap)
         lookup_batch = select_batch(db, cap)
-        work = [dict(row, _email_ready=True) for row in email_ready]
-        work += [dict(row, _email_ready=False) for row in lookup_batch]
+        work = [dict(_row_dict(row), _email_ready=True) for row in email_ready]
+        work += [dict(_row_dict(row), _email_ready=False) for row in lookup_batch]
 
         for lead in work:
             already_ready = bool(lead.get("_email_ready"))
@@ -316,10 +337,9 @@ def run_once(db=None, force: bool = False, limit=None) -> dict:
                                      "skip_sherpa: name only (no phone/email)")
                        for s in steps):
                     paid_hit = True
-                if any(s.startswith("skip_sherpa:") and "out of lookup credits" not in s
-                       for s in steps):
+                if found.get("sherpa_lookup"):
                     summary["sherpa_lookups"] += 1
-                elif any("out of lookup credits" in s for s in steps):
+                if any("out of lookup credits" in s for s in steps):
                     # Say WHY no phone or email turned up, once, instead of leaving
                     # the owner's report looking like ten silent misses.
                     summary["skipped"] = (

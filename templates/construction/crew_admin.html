@@ -61,7 +61,7 @@
                                 <input type="text" name="pin" maxlength="6" inputmode="numeric" placeholder="new 4–6 digit PIN" class="w-44 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
                                 <button type="submit" class="px-3.5 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:border-indigo-300 rounded-xl transition-colors">Set PIN</button>
                             </form>
-                            <form method="POST" action="/api/crew/{{ c.id }}/delete" onsubmit="return confirm('Delete {{ c.name }} permanently?')">
+                            <form method="POST" action="/api/crew/{{ c.id }}/delete" data-delete-crew data-crew-name="{{ c.name }}">
                                 <button type="submit" class="px-3.5 py-2 text-sm font-semibold text-red-600 bg-white border border-red-200 hover:bg-red-50 rounded-xl transition-colors">Remove</button>
                             </form>
                         </div>
@@ -101,4 +101,17 @@
         </div>
     </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    document.querySelectorAll('form[data-delete-crew]').forEach(function(form) {
+        form.addEventListener('submit', function(e) {
+            var name = form.getAttribute('data-crew-name') || 'this crew member';
+            if (!confirm('Delete ' + name + ' permanently?')) e.preventDefault();
+        });
+    });
+});
+</script>
 {% endblock %}

@@ -320,6 +320,16 @@
         let currentQuoteId = null;
         let currentQuoteAccessToken = null;
         let uppy = null;
+
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, char => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;',
+            })[char]);
+        }
         
         // Step navigation
         function goToStep(stepNum) {
@@ -342,6 +352,18 @@
         }
         
         // Handle Step 1 form submission
+        function showQuoteSubmitError(evt) {
+            const target = document.getElementById('step1-result');
+            if (!target) return;
+            let message = 'Could not submit quote. Please check the form and try again.';
+            try {
+                const response = JSON.parse((evt.detail && evt.detail.xhr && evt.detail.xhr.response) || '{}');
+                message = response.detail || response.error || response.message || message;
+            } catch (e) {}
+            target.textContent = message;
+        }
+        document.body.addEventListener('htmx:responseError', showQuoteSubmitError);
+        document.body.addEventListener('htmx:sendError', showQuoteSubmitError);
         document.body.addEventListener('htmx:afterSwap', function(evt) {
             if (evt.detail.target.id === 'step1-result') {
                 try {
@@ -351,16 +373,23 @@
                         currentQuoteAccessToken = response.access_token;
                         goToStep(2);
                         initUppy();
+                    } else {
+                        evt.detail.target.textContent = 'Could not submit quote: ' + (response.detail || response.message || 'Unknown error');
                     }
                 } catch (e) {
                     console.error('Failed to parse response:', e);
+                    evt.detail.target.textContent = 'Could not submit quote. Please check the form and try again.';
                 }
             }
         });
         
         // Initialize Uppy.js photo uploader
         function initUppy() {
-            if (uppy) return; // Already initialized
+            if (uppy) {
+                // A new quote means a new id/token; rebuild the uploader.
+                try { uppy.destroy(); } catch (e) { console.error(e); }
+                uppy = null;
+            }
             
             uppy = new Uppy.Uppy({
                 autoProceed: false,
@@ -423,7 +452,7 @@
                     displayQuoteResult(data);
                     goToStep(3);
                 } else {
-                    alert('Analysis failed: ' + (data.error || 'Unknown error'));
+                    alert('Analysis failed: ' + (data.error || data.detail || 'Unknown error'));
                     btn.disabled = false;
                     btn.innerHTML = 'Analyze Photos & Get Quote →';
                 }
@@ -456,11 +485,12 @@
                             <tbody>
             `;
             
-            for (const item of pricing.adjustments) {
+            for (const item of (pricing.adjustments || [])) {
+                const lineTotal = Number(item.line_total || 0).toFixed(2);
                 html += `
                     <tr class="border-b border-gray-700">
-                        <td class="py-2">${item.description}</td>
-                        <td class="py-2 text-right font-mono">$${item.line_total.toFixed(2)}</td>
+                        <td class="py-2">${escapeHtml(item.description)}</td>
+                        <td class="py-2 text-right font-mono">$${escapeHtml(lineTotal)}</td>
                     </tr>
                 `;
             }
@@ -479,7 +509,7 @@
                         <ul class="list-disc list-inside text-sm">
                 `;
                 for (const flag of pricing.red_flags) {
-                    html += `<li>${flag.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</li>`;
+                    html += `<li>${escapeHtml(flag.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase()))}</li>`;
                 }
                 html += `</ul></div>`;
             }
@@ -494,19 +524,19 @@
                 `;
                 
                 if (a.layout_type) {
-                    html += `<div><strong>Layout:</strong> ${a.layout_type}</div>`;
+                    html += `<div><strong>Layout:</strong> ${escapeHtml(a.layout_type)}</div>`;
                 }
                 if (a.soil_and_clutter_level) {
-                    html += `<div><strong>Soil Level:</strong> ${a.soil_and_clutter_level}/5</div>`;
+                    html += `<div><strong>Soil Level:</strong> ${escapeHtml(a.soil_and_clutter_level)}/5</div>`;
                 }
                 if (a.estimated_cabinet_linear_ft) {
-                    html += `<div><strong>Cabinets:</strong> ${a.estimated_cabinet_linear_ft} linear ft</div>`;
+                    html += `<div><strong>Cabinets:</strong> ${escapeHtml(a.estimated_cabinet_linear_ft)} linear ft</div>`;
                 }
                 if (a.pet_hair_detected !== undefined) {
                     html += `<div><strong>Pet Hair:</strong> ${a.pet_hair_detected ? 'Detected' : 'None'}</div>`;
                 }
                 if (a.demolition_complexity) {
-                    html += `<div><strong>Demolition:</strong> ${a.demolition_complexity}</div>`;
+                    html += `<div><strong>Demolition:</strong> ${escapeHtml(a.demolition_complexity)}</div>`;
                 }
                 
                 html += `</div></div>`;

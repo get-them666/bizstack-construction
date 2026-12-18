@@ -813,14 +813,14 @@ def analytics(conn, company: str = "construction") -> dict:
         priced.append({
             "id": r["id"], "name": r["name"], "trade": r["trade"],
             "revenue": rev, "cost": round(cost, 2),
-            "margin": round(rev - cost, 2) if rev else None,
+            "margin": round(rev - cost, 2) if rev and cost > 0 else None,
             "margin_pct": round((rev - cost) / rev * 100, 1) if rev and cost > 0 else None,
             "priced": bool(cost > 0),
         })
 
-    total_rev = sum(p["revenue"] for p in priced)
-    total_cost = sum(p["cost"] for p in priced if p["priced"])
     priced_only = [p for p in priced if p["priced"]]
+    total_rev = sum(p["revenue"] for p in priced_only)
+    total_cost = sum(p["cost"] for p in priced_only)
 
     by_trade: dict[str, dict] = {}
     for p in priced_only:
@@ -877,6 +877,31 @@ def next_invoice_number(conn, company: str = "construction", bid_id: int | None 
     return f"INV-{year}-{(max(nums) + 1) if nums else 1:04d}"
 
 
+def _unique_default_invoice_number(conn, company: str, base: str, kind: str) -> str:
+    """Keep the first invoice on a bid numbered as the bid, suffix the rest."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT invoice_number FROM bid_invoices WHERE company = %s "
+            "AND (invoice_number = %s OR invoice_number LIKE %s)",
+            (company, base, base + "-%"),
+        )
+        existing = set()
+        for row in cur.fetchall():
+            if isinstance(row, dict):
+                existing.add(row.get("invoice_number") or "")
+            else:
+                existing.add(row[0] or "")
+    if base not in existing:
+        return base
+    suffix = (kind or "invoice").strip() or "invoice"
+    candidate = f"{base}-{suffix}"
+    seq = 2
+    while candidate in existing:
+        candidate = f"{base}-{suffix}-{seq}"
+        seq += 1
+    return candidate
+
+
 def create_invoice(conn, bid_id: int, amount, company: str = "construction",
                    description: str = "", issued_date: str = "", due_date: str = "",
                    invoice_number: str = "", status: str = "draft",
@@ -886,7 +911,10 @@ def create_invoice(conn, bid_id: int, amount, company: str = "construction",
     amt = _money(amount)
     if amt is None or amt <= 0:
         raise ValueError("amount must be a positive number")
-    num = (invoice_number or "").strip() or next_invoice_number(conn, company, bid_id=bid_id)
+    num = (invoice_number or "").strip()
+    if not num:
+        base = next_invoice_number(conn, company, bid_id=bid_id)
+        num = _unique_default_invoice_number(conn, company, base, kind)
     issued = _date_or_none(issued_date) or _today()
     due = _date_or_none(due_date) or (issued + timedelta(days=30))
     with conn.cursor() as cur:
@@ -913,6 +941,11 @@ def set_invoice_status(conn, invoice_id: int, status: str, company: str = "const
     """status and collected move together, because 'paid' implies money arrived."""
     if status not in INVOICE_STATUSES:
         raise ValueError(f"status must be one of {INVOICE_STATUSES}")
+    delta = None
+    if collected not in (None, ""):
+        delta = _money(collected)
+        if delta is None:
+            raise ValueError("collected must be a numeric amount")
     with conn.cursor() as cur:
         cur.execute("SELECT amount, collected, bid_id FROM bid_invoices "
                     "WHERE id = %s AND company = %s", (invoice_id, company))
@@ -921,13 +954,13 @@ def set_invoice_status(conn, invoice_id: int, status: str, company: str = "const
             return False
         amt = float(inv["amount"] or 0)
         coll = float(inv["collected"] or 0)
-        if collected not in (None, ""):
+        if delta is not None:
             # ADD the money just received to what was already collected. This
             # used to overwrite: paying 4,000 then 3,000 on a 10,000 invoice
             # left collected=3,000 (7,000 vanished), and the next "mark paid"
             # click posted the full 10,000 to the ledger, so the books showed
             # 17,000 received against a 10,000 invoice.
-            coll = max(0.0, min(amt, coll + _money(collected)))
+            coll = max(0.0, min(amt, coll + delta))
         if status == "paid":
             coll = amt
         elif status in ("draft", "void"):
@@ -989,24 +1022,25 @@ def invoice_summary(conn, bid_id: int, company: str = "construction") -> dict:
 def board_numbers(conn, company: str = "construction") -> dict[int, dict]:
     """Cost snapshot for every bid, keyed by bid id, for the list view."""
     out: dict[int, dict] = {}
-    if not (_table_exists(conn, "timesheets") and _table_exists(conn, "crew")
-            and _table_exists(conn, "projects")):
-        return out
+    has_time = (_table_exists(conn, "timesheets") and _table_exists(conn, "crew")
+                and _table_exists(conn, "projects"))
+    labor = {}
     with conn.cursor() as cur:
-        cur.execute("""
-            SELECT p.bid_id AS bid_id,
-                   COALESCE(SUM(t.hours * c.pay_rate * CASE
-                       WHEN LOWER(COALESCE(t.work_type, 'regular')) IN ('overtime', 'ot') THEN 1.5 ELSE 1 END
-                   ) FILTER (WHERE c.pay_type = 'hourly'), 0) AS labor
-            FROM timesheets t
-            JOIN crew c ON c.id = t.crew_id
-            JOIN projects p ON p.id = t.project_id
-            WHERE p.company = %s AND p.bid_id IS NOT NULL AND t.status <> 'rejected'
-            GROUP BY p.bid_id
-        """, (company,))
-        labor = {r["bid_id"]: float(r["labor"] or 0) for r in cur.fetchall()}
-        for bid_id, amount in labor.items():
-            out[bid_id] = {"labor": amount, "other": 0.0, "estimated": 0.0}
+        if has_time:
+            cur.execute("""
+                SELECT p.bid_id AS bid_id,
+                       COALESCE(SUM(t.hours * c.pay_rate * CASE
+                           WHEN LOWER(COALESCE(t.work_type, 'regular')) IN ('overtime', 'ot') THEN 1.5 ELSE 1 END
+                       ) FILTER (WHERE c.pay_type = 'hourly'), 0) AS labor
+                FROM timesheets t
+                JOIN crew c ON c.id = t.crew_id
+                JOIN projects p ON p.id = t.project_id
+                WHERE p.company = %s AND p.bid_id IS NOT NULL AND t.status <> 'rejected'
+                GROUP BY p.bid_id
+            """, (company,))
+            labor = {r["bid_id"]: float(r["labor"] or 0) for r in cur.fetchall()}
+            for bid_id, amount in labor.items():
+                out[bid_id] = {"labor": amount, "other": 0.0, "estimated": 0.0}
         cur.execute("""
             SELECT bid_id,
                    COALESCE(SUM(actual) FILTER (WHERE category <> 'labor'), 0) AS actual,
