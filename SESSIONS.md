@@ -4821,3 +4821,10 @@ respected.
 ### Git
 Committed and pushed to origin/main: `a989d31` "Fix shared-DB fixture collision in test_leads_pipeline".
 
+## 2026-12-19 - Deploy: merged audit fixes to production (construction)
+
+- Reconciled local work with `origin/main` (3 newer commits): merge commit `902afd2`, pushed to `origin/main`.
+- Merged conflicts in `main.py` (quote-engine validation; kept both sides' guards, aligned `square_footage` to the repo contract 100-50,000), `templates/admin/marketing.html`, `SESSIONS.md`; `construction_main.py` auto-merged.
+- Verified before deploy: full suite against a disposable local Postgres: 1661 passed, 64 skipped, 0 failed; `py_compile` clean.
+- Deployed from the clean deploy dir `/opt/bizstack/construction` (fast-forwarded `12c84d3` -> `902afd2`) with `docker compose build construction && docker compose up -d construction`; container rebuilt and restarted.
+- Post-deploy `scripts/live_smoke.py` with `INBOUND_WEBHOOK_SECRET` loaded from the production env file: 94 passed, 0 failed (all public pages, auth boundaries, sitemap/static assets, brand phone, webhook auth).
