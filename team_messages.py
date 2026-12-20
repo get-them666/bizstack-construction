@@ -162,22 +162,63 @@ def list_after(conn, after_id: int, actor: dict, limit: int = 100) -> list[dict]
     ``limit`` visible messages newer than that id, ascending.
     """
     ensure_schema(conn)
+    limit = max(1, int(limit))
+    if after_id:
+        # Page through id order in chunks so an invisible run of messages
+        # (another crew member's DMs) cannot fill the SQL LIMIT and starve
+        # this viewer's incremental feed before their next visible message.
+        visible_rows: list[dict] = []
+        cursor_id = int(after_id)
+        page_size = max(limit, 200)
+        with conn.cursor() as cur:
+            while len(visible_rows) < limit:
+                cur.execute(
+                    "SELECT * FROM messages WHERE id > %s ORDER BY id ASC LIMIT %s;",
+                    (cursor_id, page_size),
+                )
+                rows = cur.fetchall()
+                if not rows:
+                    break
+                cursor_id = rows[-1]["id"]
+                for m in rows:
+                    if visible(m, actor):
+                        visible_rows.append(serialize(m))
+                        if len(visible_rows) >= limit:
+                            break
+                if len(rows) < page_size:
+                    break
+        return visible_rows
     with conn.cursor() as cur:
-        if after_id:
-            cur.execute(
-                "SELECT * FROM messages WHERE id > %s ORDER BY id ASC LIMIT %s;",
-                (int(after_id), int(limit)),
-            )
+        # Newest-first so we always get the most recent visible messages,
+        # paging backwards in chunks so invisible DMs cannot fill the SQL
+        # LIMIT and starve the initial load before older visible rows.
+        visible_rows: list[dict] = []
+        cursor_id = None
+        page_size = max(limit, 200)
+        while len(visible_rows) < limit:
+            if cursor_id is None:
+                cur.execute(
+                    "SELECT * FROM messages ORDER BY id DESC LIMIT %s;",
+                    (page_size,),
+                )
+            else:
+                cur.execute(
+                    "SELECT * FROM messages WHERE id < %s ORDER BY id DESC LIMIT %s;",
+                    (cursor_id, page_size),
+                )
             rows = cur.fetchall()
-        else:
-            # Newest-first so we always get the most recent visible messages
-            # even when early rows are not visible to this actor.
-            cur.execute(
-                "SELECT * FROM messages ORDER BY id DESC LIMIT %s;",
-                (int(limit),),
-            )
-            rows = list(reversed(cur.fetchall()))
-    return [serialize(m) for m in rows if visible(m, actor)]
+            if not rows:
+                break
+            cursor_id = rows[-1]["id"]
+            for m in rows:
+                if visible(m, actor):
+                    visible_rows.append(serialize(m))
+                    if len(visible_rows) >= limit:
+                        break
+            if len(rows) < page_size:
+                break
+        visible_rows.reverse()
+    return visible_rows
 
 
 def roster(conn) -> list[dict]:

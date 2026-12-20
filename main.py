@@ -11,13 +11,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, List
 from urllib.parse import urlsplit
+from xml.sax.saxutils import escape as xml_escape
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+
+# Load local environment files only when run directly (`python main.py`).
+# Importing the module (uvicorn, Docker env_file, pytest) uses the caller's
+# environment and must not mutate it with unrelated construction settings.
+if __name__ == "__main__":
+    _PROJECT_ROOT = Path(__file__).resolve().parent
+    load_dotenv(_PROJECT_ROOT / ".env")
+    load_dotenv(_PROJECT_ROOT / "quote-engine.env")
 
 from models import (
     Quote, Photo, VisionAnalysis, ScheduledAppointment, PricingRule,
@@ -46,6 +56,8 @@ from services.local_seo import CITY_PAGES, get_city_page, get_all_city_slugs, bu
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./quote_engine.db")
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./uploads/quotes"))
+MAX_PHOTOS_PER_QUOTE = 10
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 
 # Cal.com configuration
@@ -54,9 +66,16 @@ CALCOM_BROOM_SLUG = os.getenv("CALCOM_BROOM_EVENT_SLUG", "broom-service/str-clea
 CALCOM_WEBHOOK_SECRET = os.getenv("CALCOM_WEBHOOK_SECRET", "")
 
 # Payment configuration
-ZELLE_HANDLE = os.getenv("ZELLE_HANDLE", "hello@bizstackperks.com")
-ACH_ROUTING = os.getenv("ACH_ROUTING", "")
-ACH_ACCOUNT = os.getenv("ACH_ACCOUNT", "")
+def _configured_payment_value(name: str, default: str = "") -> str:
+    value = os.getenv(name, default).strip()
+    if not value or set(value) <= {"0"} or "CHANGE_ME" in value.upper():
+        return ""
+    return value
+
+
+ZELLE_HANDLE = _configured_payment_value("ZELLE_HANDLE", "hello@bizstackperks.com")
+ACH_ROUTING = _configured_payment_value("ACH_ROUTING", "")
+ACH_ACCOUNT = _configured_payment_value("ACH_ACCOUNT", "")
 BANK_NAME = os.getenv("BANK_NAME", "BizStack Perks LLC")
 
 # Review platform URLs
@@ -70,8 +89,12 @@ CONSTRUCTION_BASE_URL = os.getenv(
     "CONSTRUCTION_BASE_URL", "https://construction.bizstackperks.com"
 )
 
-# Create upload directory
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+# Create upload directory (do not fail import when a container-oriented path
+# such as /app/uploads/quotes is not writable in a local shell).
+try:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass
 
 # Initialize database
 engine = get_engine(DATABASE_URL)
@@ -184,6 +207,8 @@ def _normalize_brand(value: str) -> str:
 @app.get("/instant-quote", response_class=HTMLResponse)
 async def quote_form_page(request: Request, brand: str = "construction"):
     """Display the quote submission form."""
+    if brand not in {"construction", "broom"}:
+        brand = "construction"
     return render_template(request, "quote_form.html", {"brand": brand})
 
 
@@ -234,13 +259,19 @@ async def submit_quote(
         raise HTTPException(status_code=400, detail="Property address is required")
     if not _ZIP_RE.match(zip_code):
         raise HTTPException(status_code=400, detail="ZIP code must be 5 digits (ZIP+4 allowed)")
-    if not math.isfinite(square_footage) or not (1 <= square_footage <= 1_000_000):
-        raise HTTPException(status_code=400, detail="Square footage must be between 1 and 1,000,000")
+    if not math.isfinite(square_footage) or not (100 <= square_footage <= 50_000):
+        raise HTTPException(status_code=400, detail="Square footage must be between 100 and 50,000")
     if bedrooms is not None and not (0 <= bedrooms <= 100):
         raise HTTPException(status_code=400, detail="Bedrooms must be between 0 and 100")
     if bathrooms is not None and not (0 <= bathrooms <= 100):
         raise HTTPException(status_code=400, detail="Bathrooms must be between 0 and 100")
-
+    if brand == "construction":
+        if project_type and project_type not in {item.value for item in ConstructionProjectType}:
+            raise HTTPException(status_code=400, detail="Invalid project_type")
+        if finish_tier and finish_tier not in {item.value for item in FinishTier}:
+            raise HTTPException(status_code=400, detail="Invalid finish_tier")
+    elif service_type and service_type not in {item.value for item in CleaningServiceType}:
+        raise HTTPException(status_code=400, detail="Invalid service_type")
     parsed_add_ons = []
     for add_on in add_ons or []:
         if add_on.lstrip().startswith("["):
@@ -391,7 +422,7 @@ async def analyze_quote(
     """Run AI vision analysis on uploaded photos."""
     require_quote_access(quote_id, access_token)
     if provider not in {"gemini", "openai"}:
-        raise HTTPException(status_code=400, detail="Unsupported analysis provider")
+        raise HTTPException(status_code=400, detail="provider must be gemini or openai")
     
     # Get quote and photos
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
@@ -417,18 +448,27 @@ async def analyze_quote(
     result = await vision_analyzer.analyze_photos(request, provider=provider)
     
     if result.success:
-        # Save analysis to database
-        analysis = VisionAnalysis(
-            quote_id=quote_id,
-            provider=provider,
-            model="gemini-pro-vision" if provider == "gemini" else "gpt-4o-mini",
-            extracted_data=result.analysis,
-            raw_response=result.raw_response,
-            confidence_score=result.confidence_score,
-            red_flags=result.red_flags,
-            processing_time_seconds=result.processing_time_seconds,
+        # Save analysis to database. VisionAnalysis.quote_id is unique, so a
+        # re-analysis updates the existing row instead of failing on insert.
+        actual_provider = result.provider or provider
+        actual_model = result.model or (
+            vision_analyzer.GEMINI_MODEL if actual_provider == "gemini"
+            else vision_analyzer.OPENAI_MODEL
         )
-        db.add(analysis)
+        analysis = db.query(VisionAnalysis).filter(
+            VisionAnalysis.quote_id == quote_id
+        ).first()
+        if analysis is None:
+            analysis = VisionAnalysis(quote_id=quote_id)
+            db.add(analysis)
+        analysis.provider = actual_provider
+        analysis.model = actual_model
+        analysis.extracted_data = result.analysis
+        analysis.raw_response = result.raw_response
+        analysis.confidence_score = result.confidence_score
+        analysis.red_flags = result.red_flags
+        analysis.processing_time_seconds = result.processing_time_seconds
+        analysis.processed_at = datetime.utcnow()
         db.flush()
         
         # Update quote
@@ -452,20 +492,26 @@ async def analyze_quote(
             except Exception:
                 pass
         
-        pricing_request = PricingRequest(
-            quote_id=quote_id,
-            brand=quote.brand,
-            square_footage=quote.square_footage,
-            zip_code=quote.zip_code,
-            project_type=quote.project_type,
-            finish_tier=quote.finish_tier,
-            vision_analysis=vision_obj if quote.brand == "construction" else None,
-            bedrooms=quote.bedrooms,
-            bathrooms=quote.bathrooms,
-            service_type=quote.service_type,
-            add_ons=quote.add_ons,
-            cleaning_vision_analysis=vision_obj if quote.brand == "broom" else None,
-        )
+        try:
+            pricing_request = PricingRequest(
+                quote_id=quote_id,
+                brand=quote.brand,
+                square_footage=quote.square_footage,
+                zip_code=quote.zip_code,
+                project_type=quote.project_type,
+                finish_tier=quote.finish_tier,
+                vision_analysis=vision_obj if quote.brand == "construction" else None,
+                bedrooms=quote.bedrooms,
+                bathrooms=quote.bathrooms,
+                service_type=quote.service_type,
+                add_ons=quote.add_ons,
+                cleaning_vision_analysis=vision_obj if quote.brand == "broom" else None,
+            )
+        except Exception as exc:
+            return JSONResponse({
+                "success": False,
+                "error": f"Quote data is not valid for pricing: {exc}",
+            }, status_code=400)
         
         if quote.brand == "construction":
             pricing_result = pricing_engine.calculate_construction_price(pricing_request, db)
@@ -475,6 +521,7 @@ async def analyze_quote(
         # Update quote with pricing
         quote.base_price = pricing_result.base_price
         quote.final_price = pricing_result.final_price
+        quote.adjustments = [item.model_dump() for item in pricing_result.adjustments]
         quote.status = QuoteStatus.APPROVED
         
         db.commit()
@@ -485,10 +532,12 @@ async def analyze_quote(
             "pricing": pricing_result.model_dump(),
         })
     else:
+        message = result.error_message or "Vision analysis failed"
+        status_code = 503 if "not configured" in message.lower() else 502
         return JSONResponse({
             "success": False,
-            "error": result.error_message,
-        }, status_code=500)
+            "error": message,
+        }, status_code=status_code)
 
 
 # ─── Scheduling Routes ───────────────────────────────────────────────────────
@@ -633,29 +682,83 @@ async def admin_pricing_rules_page(request: Request, db: Session = Depends(get_d
 
 @app.post("/admin/pricing-rules", dependencies=[Depends(require_admin)])
 async def update_pricing_rule(
-    rule_id: int = Form(...),
+    rule_id: Optional[int] = Form(None),
+    brand: Optional[str] = Form(None),
+    category: Optional[str] = Form(None),
+    name: Optional[str] = Form(None),
     base_amount: float = Form(...),
-    multiplier: float = Form(1.0),
+    multiplier: Optional[float] = Form(None),
     is_active: bool = Form(True),
+    project_type: Optional[str] = Form(None),
+    finish_tier: Optional[str] = Form(None),
+    zone: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
-    """Update a pricing rule."""
+    """Create a pricing rule (no rule_id) or update an existing one."""
     if not math.isfinite(base_amount) or base_amount < 0:
         raise HTTPException(status_code=400, detail="base_amount must be a non-negative number")
-    if not math.isfinite(multiplier) or multiplier <= 0:
+    if multiplier is not None and (not math.isfinite(multiplier) or multiplier <= 0):
         raise HTTPException(status_code=400, detail="multiplier must be greater than zero")
+
+    def _clean(value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    if rule_id is None:
+        brand = _clean(brand)
+        category = _clean(category)
+        name = _clean(name)
+        if not brand or brand not in {"construction", "broom"}:
+            raise HTTPException(status_code=400, detail="brand must be construction or broom")
+        if not category or not name:
+            raise HTTPException(status_code=400, detail="category and name are required")
+        rule = PricingRule(
+            brand=brand,
+            category=category,
+            name=name,
+            base_amount=base_amount,
+            multiplier=multiplier if multiplier is not None else 1.0,
+            project_type=_clean(project_type),
+            finish_tier=_clean(finish_tier),
+            zone=_clean(zone),
+            is_active=is_active,
+        )
+        db.add(rule)
+        db.commit()
+        db.refresh(rule)
+        return JSONResponse({
+            "success": True,
+            "message": "Pricing rule created",
+            "rule_id": rule.id,
+        })
     rule = db.query(PricingRule).filter(PricingRule.id == rule_id).first()
     if not rule:
         raise HTTPException(status_code=404, detail="Rule not found")
     
     rule.base_amount = base_amount
-    rule.multiplier = multiplier
+    if multiplier is not None:
+        rule.multiplier = multiplier
+    clean_name = _clean(name)
+    if clean_name:
+        rule.name = clean_name
+    if project_type is not None:
+        rule.project_type = _clean(project_type)
+    if finish_tier is not None:
+        rule.finish_tier = _clean(finish_tier)
+    if zone is not None:
+        rule.zone = _clean(zone)
     rule.is_active = is_active
     rule.updated_at = datetime.utcnow()
     
     db.commit()
     
-    return JSONResponse({"success": True, "message": "Pricing rule updated"})
+    return JSONResponse({
+        "success": True,
+        "message": "Pricing rule updated",
+        "rule_id": rule.id,
+    })
 
 
 # ─── Quote Detail & Photo Serving ─────────────────────────────────────────────
@@ -689,6 +792,7 @@ async def get_quote_detail(quote_id: int, db: Session = Depends(get_db)):
             "add_ons": quote.add_ons,
             "base_price": quote.base_price,
             "final_price": quote.final_price,
+            "adjustments": quote.adjustments or [],
             "customer_notes": quote.customer_notes,
             "admin_notes": quote.admin_notes,
             "created_at": quote.created_at.isoformat() if quote.created_at else None,
@@ -776,6 +880,23 @@ async def schedule_page(
     if quote.final_price is None:
         raise HTTPException(status_code=409, detail="Quote is not ready for scheduling")
     context["brand"] = quote.brand
+    notes_parts = [
+        f"Quote #{quote.id}",
+        f"QREF:{access_token}",
+        (quote.property_address or "").replace("\n", ", "),
+        f"ZIP: {quote.zip_code or ''}",
+        f"{quote.square_footage or 0:.0f} sqft",
+    ]
+    if quote.brand == "construction":
+        notes_parts.extend([
+            f"Project: {quote.project_type or 'N/A'}",
+            f"Tier: {quote.finish_tier or 'standard'}",
+        ])
+    else:
+        notes_parts.extend([
+            f"{quote.bedrooms or 0}BR/{quote.bathrooms or 0}BA",
+            f"Service: {quote.service_type or 'turnover'}",
+        ])
     context.update({
         "access_token": access_token,
         "quote_id": quote.id,
@@ -791,6 +912,11 @@ async def schedule_page(
         "service_type": quote.service_type,
         "final_price": quote.final_price,
         "quote_type": "conditional_fixed" if quote.brand == "construction" else "instant_guaranteed",
+        "calcom_prefill": {
+            "name": quote.customer_name or "",
+            "email": quote.customer_email or "",
+            "notes": " | ".join(part for part in notes_parts if part),
+        },
     })
     
     response = render_template(request, "schedule.html", context)
@@ -821,8 +947,13 @@ async def deposit_instructions_page(
     
     # Get adjustments for itemized display
     adjustments = []
-    if quote.adjustments:
-        adjustments = quote.adjustments if isinstance(quote.adjustments, list) else []
+    if isinstance(quote.adjustments, list):
+        adjustments = [
+            item for item in quote.adjustments
+            if isinstance(item, dict)
+            and item.get("description") is not None
+            and isinstance(item.get("line_total"), (int, float))
+        ]
     
     response = render_template(request, "deposit_instructions.html", {
         "quote": quote,
@@ -1004,22 +1135,22 @@ async def sitemap():
     xml = '<?xml version="1.0" encoding="UTF-8"?>\n'
     xml += '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
     
-    # Static pages
+    # Static pages that return 200 (the app mounts on the main domain root
+    # behind the reverse proxy, so there is no standalone "/" route here).
     static_pages = [
-        "/",
         "/instant-quote?brand=broom",
         "/instant-quote?brand=construction",
         "/review",
-        "/schedule?brand=broom",
-        "/schedule?brand=construction",
     ]
     
     for page in static_pages:
-        xml += f"  <url>\n    <loc>{base_url}{page}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>\n"
+        loc = xml_escape(f"{base_url}{page}")
+        xml += f"  <url>\n    <loc>{loc}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>\n"
     
     # City landing pages
     for slug in city_slugs:
-        xml += f"  <url>\n    <loc>{base_url}/areas/{slug}</loc>\n    <changefreq>monthly</changefreq>\n    <priority>0.7</priority>\n  </url>\n"
+        loc = xml_escape(f"{base_url}/areas/{slug}")
+        xml += f"  <url>\n    <loc>{loc}</loc>\n    <changefreq>monthly</changefreq>\n    <priority>0.7</priority>\n  </url>\n"
     
     xml += "</urlset>"
     
@@ -1091,10 +1222,10 @@ async def create_marketing_post(request: Request, db: Session = Depends(get_db))
     """
     try:
         body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON")
     if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="Body must be a JSON object")
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object")
 
     brand = _normalize_brand(body.get("brand") or "broom")
     caption = _clean_text(body.get("caption"), 5000)
@@ -1102,15 +1233,15 @@ async def create_marketing_post(request: Request, db: Session = Depends(get_db))
         raise HTTPException(status_code=400, detail="Caption is required")
     hashtags = _clean_text(body.get("hashtags"), 500)
     city_slug = _clean_text(body.get("city_slug"), 100) or None
-
-    raw_photo_ids = body.get("photo_ids") or []
-    if not isinstance(raw_photo_ids, list):
-        raise HTTPException(status_code=400, detail="photo_ids must be a list")
-    photo_ids = [int(pid) for pid in raw_photo_ids if isinstance(pid, (int, str)) and str(pid).isdigit()][:30]
-
     platform = _clean_text(body.get("platform"), 20).lower() or None
-    if platform and platform not in {"google", "facebook"}:
-        raise HTTPException(status_code=400, detail="platform must be 'google' or 'facebook'")
+    if platform not in (None, "google", "facebook"):
+        raise HTTPException(status_code=400, detail="Unsupported publishing platform")
+    raw_photo_ids = body.get("photo_ids") or []
+    if not isinstance(raw_photo_ids, list) or any(
+        not isinstance(pid, int) or isinstance(pid, bool) for pid in raw_photo_ids
+    ):
+        raise HTTPException(status_code=400, detail="photo_ids must be a list of integers")
+    photo_ids = raw_photo_ids[:30]
 
     post = MarketingPost(
         brand=brand,
@@ -1120,17 +1251,31 @@ async def create_marketing_post(request: Request, db: Session = Depends(get_db))
         photo_ids=photo_ids,
         status="draft",
     )
+
+    # Platform publishing requires provider credentials/API wiring that is not
+    # configured in this service. Save the post as a draft and say so instead
+    # of marking it published and claiming a post went live.
+    if platform:
+        db.add(post)
+        db.commit()
+        db.refresh(post)
+        return JSONResponse({
+            "success": False,
+            "post_id": post.id,
+            "published": False,
+            "message": f"Saved as draft — {platform} publishing is not configured",
+            "error": f"{platform} publishing is not configured",
+        })
+
     db.add(post)
     db.commit()
+    db.refresh(post)
 
-    message = "Marketing post saved as a draft"
-    if platform:
-        message += f" (automatic publishing to {platform} is not configured yet)"
     return JSONResponse({
         "success": True,
         "published": False,
         "post_id": post.id,
-        "message": message,
+        "message": "Marketing post saved as draft",
     })
 
 

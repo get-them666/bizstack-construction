@@ -8,6 +8,8 @@ Before this, a duplicated custom invoice sat in "Billed"/"Outstanding" forever
 """
 from datetime import date, timedelta
 
+import pytest
+
 import bid_costing
 
 
@@ -127,3 +129,83 @@ def test_paying_the_balance_marks_it_paid_and_keeps_the_full_total():
     assert bid_costing.set_invoice_status(conn, 1, "paid", "construction", 3000) is True
     assert conn.cur.params[1] == 10000.0
     assert conn.cur.params[0] == "paid"
+
+
+def test_invalid_collected_amount_raises_value_error():
+    with pytest.raises(ValueError, match="collected must be a numeric amount"):
+        bid_costing.set_invoice_status(object(), 1, "partial", "construction", "abc")
+
+
+def test_invoice_status_route_returns_400_on_bad_collected(monkeypatch):
+    import asyncio
+
+    import construction_main as cm
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(cm, "require_admin", lambda request: None)
+
+    def _bad(*args, **kwargs):
+        raise ValueError("collected must be a numeric amount")
+
+    monkeypatch.setattr(cm.bid_costing, "set_invoice_status", _bad)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(cm.bid_invoice_status(
+            42, 1, object(), new_status="partial", collected="abc",
+            back="", db=None))
+    assert exc.value.status_code == 400
+
+
+class _InvoiceCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self._rows = []
+        self._row = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def execute(self, sql, params=None):
+        q = " ".join(sql.split())
+        if q.startswith("SELECT invoice_number FROM bid_invoices WHERE company"):
+            base = params[1]
+            self._rows = [{"invoice_number": n} for n in self.conn.numbers
+                          if n == base or n.startswith(base + "-")]
+        elif q.startswith("INSERT INTO bid_invoices"):
+            number = params[1]
+            self.conn.numbers.append(number)
+            self._row = {"id": len(self.conn.numbers)}
+        else:
+            self._rows = []
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._row
+
+
+class _InvoiceConn:
+    def __init__(self):
+        self.numbers = []
+
+    def cursor(self):
+        return _InvoiceCursor(self)
+
+    def commit(self):
+        pass
+
+
+def test_multiple_invoices_on_one_bid_get_unique_default_numbers():
+    conn = _InvoiceConn()
+    first = bid_costing.create_invoice(conn, 42, 1000, kind="deposit")
+    second = bid_costing.create_invoice(conn, 42, 2000, kind="progress")
+    third = bid_costing.create_invoice(conn, 42, 3000, kind="invoice")
+    fourth = bid_costing.create_invoice(conn, 42, 4000, kind="invoice")
+
+    numbers = [inv["invoice_number"] for inv in (first, second, third, fourth)]
+    assert numbers[0] == "42"
+    assert len(set(numbers)) == 4
+    assert numbers == ["42", "42-progress", "42-invoice", "42-invoice-2"]

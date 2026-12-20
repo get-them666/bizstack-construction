@@ -247,6 +247,8 @@ class VisionAnalysisResponse(BaseModel):
     red_flags: Optional[List[str]] = None
     error_message: Optional[str] = None
     processing_time_seconds: Optional[float] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
 
 
 # ─── Pricing Engine Schemas ───────────────────────────────────────────────────

@@ -71,6 +71,8 @@ def _address_from_lead(row: dict) -> str:
         meta = json.loads(row.get("analysis_json") or "{}")
     except (TypeError, ValueError):
         meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
     addr = (meta.get("address") or "").strip()
     city = (meta.get("city") or "").strip()
     if addr and city and "," not in addr:
@@ -78,35 +80,13 @@ def _address_from_lead(row: dict) -> str:
     return addr
 
 
-def _enrich_address(address: str) -> dict:
-    if not pdl_enabled():
-        return {}
-    if not address:
-        return {}
-    try:
-        from peopledatalabs import PDLPY
-    except ImportError:
-        print("[pdl] peopledatalabs package not installed", flush=True)
-        return {}
-    sql = (
-        f'datasets="person" AND location.address="{address}" AND '
-        f'(location.location_type="Residence" OR residential="true")'
-    )
-    try:
-        client = PDLPY(api_key=os.getenv("PDL_API_KEY", ""))
-        resp = client.person.search(sql=sql, size=1, pretty=False)
-        status = getattr(resp, "status_code", None)
-        data = resp.json() if hasattr(resp, "json") else resp
-    except Exception as e:
-        print(f"[pdl] lookup failed for {address!r}: {e}", flush=True)
-        return {}
+def _escape_pdl_value(value) -> str:
+    """Escape a value embedded in a PDL SQL string literal."""
+    return str(value or "").replace("\\", "\\\\").replace('"', '\\"')
 
-    # PDL answers a rejected key with byte-identical 401 bodies: the real key, a
-    # deliberately invalid one and an empty one all return "Your request is
-    # missing an api key". So it cannot be told apart from a typo by reading the
-    # response -- it has to be reported rather than collapsed into a miss. Left as
-    # {} it reads as "no contact for this address" on every single lead, forever,
-    # which looks like thin data rather than a dead credential.
+
+def _pdl_status_error(status):
+    """Return a structured provider/auth fault for non-200 PDL responses."""
     if status in (401, 403):
         return {
             "_auth_failed": True,
@@ -117,13 +97,6 @@ def _enrich_address(address: str) -> dict:
                 "Check PDL_API_KEY and the plan's dataset access."
             ),
         }
-
-    # Every OTHER non-200 is a provider fault, not an answer. Before this, they
-    # fell through to `if not data.get("total")` and came back as {}, which the
-    # caller reports as "no contact for this address" -- so a 400 from a query
-    # the plan cannot serve looked identical to a homeowner who simply is not in
-    # the dataset. That is how an integration can be broken for months while
-    # reporting "thin data". Only a 200 with zero results is a real miss.
     if status is not None and status != 200:
         hint = ""
         if status == 400:
@@ -141,10 +114,54 @@ def _enrich_address(address: str) -> dict:
                 + hint
             ),
         }
+    return None
+
+
+def _is_provider_fault(found) -> bool:
+    return bool(isinstance(found, dict)
+                and (found.get("_auth_failed") or found.get("_provider_error")))
+
+
+def _enrich_address(address: str) -> dict:
+    if not pdl_enabled():
+        return {}
+    if not address:
+        return {}
+    try:
+        from peopledatalabs import PDLPY
+    except ImportError:
+        print("[pdl] peopledatalabs package not installed", flush=True)
+        return {}
+    escaped_address = _escape_pdl_value(address)
+    sql = (
+        f'datasets="person" AND location.address="{escaped_address}" AND '
+        f'(location.location_type="Residence" OR residential="true")'
+    )
+    try:
+        client = PDLPY(api_key=os.getenv("PDL_API_KEY", ""))
+        resp = client.person.search(sql=sql, size=1, pretty=False)
+        status = getattr(resp, "status_code", None)
+        data = resp.json() if hasattr(resp, "json") else resp
+    except Exception as e:
+        print(f"[pdl] lookup failed for {address!r}: {e}", flush=True)
+        return {}
+
+    # PDL answers a rejected key with byte-identical 401 bodies: the real key, a
+    # deliberately invalid one and an empty one all return "Your request is
+    # missing an api key". So it cannot be told apart from a typo by reading the
+    # response -- it has to be reported rather than collapsed into a miss. Left as
+    # {} it reads as "no contact for this address" on every single lead, forever,
+    # which looks like thin data rather than a dead credential.
+    fault = _pdl_status_error(status)
+    if fault:
+        return fault
 
     if not isinstance(data, dict) or not data.get("total"):
         return {}
-    rec = data["data"][0]
+    records = data.get("data")
+    if not isinstance(records, list) or not records or not isinstance(records[0], dict):
+        return {}
+    rec = records[0]
     email = _pick_email(rec.get("emails"))
     phone = _pick_phone(rec.get("phone_numbers"))
     full_name = ""
@@ -180,8 +197,8 @@ def _enrich_name(full_name: str, market: str) -> dict:
     except ImportError:
         print("[pdl] peopledatalabs package not installed", flush=True)
         return {}
-    escaped_name = full_name.replace('"', "")
-    escaped_market = market.replace('"', "")
+    escaped_name = _escape_pdl_value(full_name)
+    escaped_market = _escape_pdl_value(market)
     sql = (
         f'datasets="person" AND name.full_name="{escaped_name}" AND '
         f'location.city="{escaped_market}" AND '
@@ -190,18 +207,28 @@ def _enrich_name(full_name: str, market: str) -> dict:
     try:
         client = PDLPY(api_key=os.getenv("PDL_API_KEY", ""))
         resp = client.person.search(sql=sql, size=5, pretty=False)
+        status = getattr(resp, "status_code", None)
         data = resp.json() if hasattr(resp, "json") else resp
     except Exception as e:
         print(f"[pdl] name lookup failed for {full_name!r} in {market!r}: {e}", flush=True)
         return {}
-    if not data.get("total"):
+    fault = _pdl_status_error(status)
+    if fault:
+        return fault
+    if not isinstance(data, dict):
+        return {}
+    total = data.get("total")
+    if not total:
         return {}
     # An ambiguous name in a tourism market is common. Refuse rather than guess.
-    if data["total"] != 1:
-        print(f"[pdl] {full_name!r} in {market!r} matched {data['total']} people, "
+    if total != 1:
+        print(f"[pdl] {full_name!r} in {market!r} matched {total} people, "
               f"skipping as ambiguous", flush=True)
         return {}
-    rec = data["data"][0]
+    records = data.get("data")
+    if not isinstance(records, list) or not records or not isinstance(records[0], dict):
+        return {}
+    rec = records[0]
     email = _pick_email(rec.get("emails"))
     phone = _pick_phone(rec.get("phone_numbers"))
     if not (email or phone):
@@ -231,7 +258,7 @@ def enrich_str_leads(limit: int = 15) -> int:
                 "WHERE source = 'str_seed' "
                 "AND COALESCE(phone, '') = '' "
                 "AND (email IS NULL OR LOWER(email) LIKE '%%@lead.local') "
-                "AND (analysis_json::text NOT LIKE '%\"enriched\"%') "
+                "AND (COALESCE(analysis_json::text, '') NOT LIKE '%\"enriched\"%') "
                 "ORDER BY id DESC LIMIT %s;",
                 (limit,),
             )
@@ -239,16 +266,24 @@ def enrich_str_leads(limit: int = 15) -> int:
         for r in rows:
             address = _address_from_lead(r)
             found = _enrich_address(address) if address else {}
+            if _is_provider_fault(found):
+                print(f"📡[pdl] run aborted: {found.get('message')}", flush=True)
+                break
             how = "address"
             if not found:
                 try:
                     meta = json.loads(r.get("analysis_json") or "{}")
                 except (TypeError, ValueError):
                     meta = {}
+                if not isinstance(meta, dict):
+                    meta = {}
                 host = (meta.get("host_name") or "").strip()
                 market = (meta.get("market") or "").strip()
                 if host and market:
                     found = _enrich_name(host, market)
+                    if _is_provider_fault(found):
+                        print(f"📡[pdl] run aborted: {found.get('message')}", flush=True)
+                        break
                     how = "name+market"
             if not found:
                 continue
@@ -306,16 +341,21 @@ def enrich_pending_leads(limit: int = 15, dry_run: bool = False) -> int:
                 "AND source = 'permit_finder' "
                 "AND COALESCE(phone, '') = '' "
                 "AND (email IS NULL OR LOWER(email) LIKE '%%@lead.local') "
-                "AND (analysis_json::text NOT LIKE '%\"enriched\"%') "
+                "AND (COALESCE(analysis_json::text, '') NOT LIKE '%\"enriched\"%') "
                 "ORDER BY id DESC LIMIT %s;",
                 (limit,),
             )
             rows = cur.fetchall()
+        aborted = None
         for r in rows:
             address = _address_from_lead(r)
             if not address:
                 continue
             found = _enrich_address(address)
+            if _is_provider_fault(found):
+                aborted = found
+                print(f"📡[pdl] run aborted: {found.get('message')}", flush=True)
+                break
             if not found:
                 misses.append({"lead_id": r["id"], "address": address})
                 continue
@@ -373,9 +413,12 @@ def enrich_pending_leads(limit: int = 15, dry_run: bool = False) -> int:
             "misses": len(misses),
             "found": hits,
             "no_match": misses,
-            # PDL Person Search bills per record returned.
+            # PDL Person Search bills per record returned. Provider faults are
+            # not billable hits/misses and abort the run before charges accrue.
             "cost_usd": round((len(hits) + len(misses)) * 0.20, 2),
         })
+        if aborted:
+            LAST_RUN["error"] = aborted.get("message") or "People Data Labs provider fault"
         return 0
     return updated
 

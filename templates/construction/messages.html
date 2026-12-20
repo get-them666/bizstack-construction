@@ -145,7 +145,13 @@
                 .catch(fillRoster);
         }
         fetch('/api/messages?after=0', {credentials: 'same-origin'})
-            .then(r => r.json())
+            .then(async r => {
+                if (!r.ok) {
+                    const j = await r.json().catch(() => ({}));
+                    throw new Error(j.detail || 'Could not load messages.');
+                }
+                return r.json();
+            })
             .then(d => {
                 list.innerHTML = '';
                 (d.messages || []).forEach(appendMessage);
@@ -153,7 +159,7 @@
                     list.innerHTML = '<div class="text-center text-xs text-slate-400 py-6">No messages yet. Anything a crew member sends from the app shows up here.</div>';
                 }
             })
-            .catch(() => { list.innerHTML = '<div class="text-center text-xs text-red-500 py-6">Could not load messages.</div>'; });
+            .catch(err => { list.innerHTML = '<div class="text-center text-xs text-red-500 py-6">' + esc(err.message || 'Could not load messages.') + '</div>'; });
         connect();
 
         const input = document.getElementById('message-input');

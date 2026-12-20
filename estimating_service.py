@@ -18,6 +18,28 @@ def _env_float(key, default):
         return default
 
 
+def _safe_float(value, default=0.0) -> float:
+    """Coerce external property/manual values without raising on garbage."""
+    if value in (None, ""):
+        return default
+    try:
+        value = float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return default
+    if value != value or value in (float("inf"), float("-inf")):
+        return default
+    return value
+
+
+def _safe_int(value, default=0) -> int:
+    if value in (None, ""):
+        return default
+    try:
+        return int(_safe_float(value, default))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 # --- price models ------------------------------------------------------------
 # kind: "sqft"   => per interior sq ft
 #       "square" => per roof square (100 sq ft)
@@ -384,24 +406,26 @@ def project_model(project_type: str) -> str:
 
 def roof_squares(interior_sqft: float, stories: int = 1) -> float:
     """Estimate roof squares from interior sqft (no native roof data exists)."""
-    stories = max(int(stories or 1), 1)
-    footprint = interior_sqft / stories
+    stories = max(_safe_int(stories, 1), 1)
+    footprint = _safe_float(interior_sqft) / stories
     roof_area = footprint * ROOF_PITCH_FACTOR
     return roof_area / 100.0
 
 
 def _multipliers(property_data: dict):
     """Adjust for era, size bands, and condition that drove undervalue majors."""
+    if not isinstance(property_data, dict):
+        property_data = {}
     m = 1.0
     note = []
-    year = int((property_data or {}).get("year_built") or 0)
+    year = _safe_int(property_data.get("year_built"))
     if year and year < 1970:
         m *= 1.15
         note.append("pre-1970 build (structural/upgrade risk)")
     elif year and year < 1990:
         m *= 1.08
         note.append("pre-1990 build")
-    sqft = float((property_data or {}).get("sqft") or 0)
+    sqft = _safe_float(property_data.get("sqft"))
     if sqft and sqft < 1000:
         m *= 1.15
         note.append("small footprint (higher per-sqft cost)")
@@ -420,13 +444,15 @@ def estimate(project_type: str, property_data: dict | None = None, manual_sqft: 
     applied on top of the base + property multipliers."""
     model_key = project_model(project_type)
     model = MODELS.get(model_key, MODELS["whole-home"])
-    sqft = float(manual_sqft or 0)
+    if not isinstance(property_data, dict):
+        property_data = {}
+    sqft = max(_safe_float(manual_sqft), 0.0)
     stories = 1
     if not sqft and property_data:
-        sqft = float(property_data.get("sqft") or 0)
-        stories = max(int(property_data.get("stories") or 1), 1)
+        sqft = max(_safe_float(property_data.get("sqft")), 0.0)
+        stories = max(_safe_int(property_data.get("stories"), 1), 1)
 
-    base_mult, notes = _multipliers(property_data or {})
+    base_mult, notes = _multipliers(property_data)
     mat_mult, mat_labels = material_multipliers(materials, model_key)
     mult = base_mult * mat_mult
     roof_sq = 0.0
@@ -435,9 +461,14 @@ def estimate(project_type: str, property_data: dict | None = None, manual_sqft: 
     if model["kind"] == "sqft":
         if sqft <= 0:
             return None
-        quantifier = f"{sqft:,.0f} interior sq ft"
-        low = sqft * model["low"] * mult
-        high = sqft * model["high"] * mult
+        if "sq yd" in model.get("unit", ""):
+            quantity = sqft / 9.0
+            quantifier = f"~{quantity:,.0f} sq yd"
+        else:
+            quantity = sqft
+            quantifier = f"{sqft:,.0f} interior sq ft"
+        low = quantity * model["low"] * mult
+        high = quantity * model["high"] * mult
     elif model["kind"] == "square":
         if sqft <= 0:
             return None
@@ -449,9 +480,6 @@ def estimate(project_type: str, property_data: dict | None = None, manual_sqft: 
         quantifier = "1 project"
         low = model["low"] * mult
         high = model["high"] * mult
-
-    if manual_sqft and manual_sqft > 0 and not sqft:
-        sqft = float(manual_sqft)
 
     return {
         "model_key": model_key,
@@ -487,11 +515,9 @@ def auto_quote(project_type: str, sqft: float | None = None):
     Fixed-price models (kitchen, bath, deck/fence) quote directly. Per-sqft models
     assume a typical ~1,750 sq ft home when square footage isn't known, so a lead
     always gets an answer, clearly labeled as an assumption."""
-    try:
-        sqft = max(float(sqft or 0), 0.0)
-    except (TypeError, ValueError):
-        sqft = 0.0
-    assumed = sqft <= 0 and project_model(project_type) in ("whole-home", "refresh", "drywall", "roof")
+    sqft = max(_safe_float(sqft), 0.0)
+    model_key = project_model(project_type)
+    assumed = sqft <= 0 and MODELS.get(model_key, {}).get("kind") in ("sqft", "square")
     if sqft <= 0:
         sqft = DEFAULT_QUOTE_SQFT
     est = estimate(project_type, None, sqft)

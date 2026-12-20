@@ -18,7 +18,11 @@ import auto_reply
 import followups
 from bizstack_leads import intake, lifecycle, outreach, queue, schema, store
 
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://localhost/bz_leads_test")
+# Do not let an earlier test module (e.g. test_founder_copy.py, which runs
+# module-level os.environ["DATABASE_URL"] = "" before this module imports)
+# shadow the disposable test database. An empty DATABASE_URL falls back to
+# bz_leads_test; a real URL is still respected.
+DATABASE_URL = os.environ.get("DATABASE_URL") or "postgresql://localhost/bz_leads_test"
 
 
 class Brand:

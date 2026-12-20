@@ -68,7 +68,7 @@
             </form>
             {% for p in photos %}
             <div class="bg-white rounded-2xl border border-slate-200 p-3 mb-3">
-                <img src="/uploads/{{ p.filename }}" alt="{{ p.caption or 'Job photo' }}" class="rounded-xl w-full" loading="lazy">
+                <img src="{{ p.url }}" alt="{{ p.caption or 'Job photo' }}" class="rounded-xl w-full" loading="lazy">
                 <p class="mt-2 text-sm text-slate-600">{{ p.caption or '—' }}</p>
                 <p class="text-xs text-slate-400 mt-0.5">{{ p.uploaded_at.strftime('%b %d, %I:%M %p') }}{% if p.is_punchlist %} · <span class="text-red-500 font-bold">punch-list ⚠️</span>{% endif %}</p>
             </div>

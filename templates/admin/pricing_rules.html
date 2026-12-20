@@ -29,6 +29,7 @@
             <nav class="flex gap-4">
                 <a href="/admin/quotes" class="hover:text-accent transition">Quotes</a>
                 <a href="/admin/pricing-rules" class="text-accent hover:underline">Pricing Rules</a>
+                <a href="/admin/marketing" class="hover:text-accent transition">Local Marketing</a>
             </nav>
         </div>
     </header>
@@ -59,9 +60,7 @@
         <div class="bg-surface rounded-lg shadow p-4 mb-6">
             <h3 class="font-bold mb-3">Add New Pricing Rule</h3>
             <form id="add-rule-form" 
-                  hx-post="/admin/pricing-rules" 
-                  hx-target="#rules-table-body"
-                  hx-swap="beforeend"
+                  onsubmit="addRule(event)"
                   class="grid grid-cols-1 md:grid-cols-6 gap-3">
                 <select name="brand" required class="bg-gray-800 border border-gray-600 rounded px-3 py-2 text-sm">
                     <option value="">Brand...</option>
@@ -193,6 +192,26 @@
             });
         }
         
+        async function addRule(event) {
+            event.preventDefault();
+            const form = event.target;
+            const formData = new FormData(form);
+            try {
+                const response = await fetch('/admin/pricing-rules', {
+                    method: 'POST',
+                    body: formData,
+                });
+                const data = await response.json();
+                if (response.ok && data.success) {
+                    location.reload();
+                } else {
+                    alert('Failed to add rule: ' + (data.detail || data.message || 'Unknown error'));
+                }
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+        }
+
         async function saveRule(ruleId) {
             const name = document.getElementById(`name-${ruleId}`).value;
             const amount = parseFloat(document.getElementById(`amount-${ruleId}`).value);
@@ -200,6 +219,7 @@
             
             const formData = new FormData();
             formData.append('rule_id', ruleId);
+            formData.append('name', name);
             formData.append('base_amount', amount);
             formData.append('is_active', isActive);
             
@@ -211,14 +231,14 @@
                 
                 const data = await response.json();
                 
-                if (data.success) {
+                if (response.ok && data.success) {
                     const msg = document.getElementById('save-message');
                     msg.textContent = `✓ Rule #${ruleId} saved successfully`;
                     msg.classList.remove('hidden', 'text-red-400');
                     msg.classList.add('text-green-400');
                     setTimeout(() => msg.classList.add('hidden'), 3000);
                 } else {
-                    alert('Failed to save: ' + (data.message || 'Unknown error'));
+                    alert('Failed to save: ' + (data.detail || data.message || 'Unknown error'));
                 }
             } catch (e) {
                 alert('Error: ' + e.message);

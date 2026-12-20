@@ -42,14 +42,14 @@
             <h2 class="text-xl font-bold mb-4 text-accent">Written Scope</h2>
             <div class="space-y-2 text-sm">
                 {% if quote.brand == 'construction' %}
-                    <p><strong>Project:</strong> {{ quote.project_type|replace('_', ' ')|title }}</p>
-                    <p><strong>Finish Tier:</strong> {{ quote.finish_tier|replace('_', ' ')|title }}</p>
-                    <p><strong>Area:</strong> {{ "{:,.0f}".format(quote.square_footage) }} sq ft</p>
+                    <p><strong>Project:</strong> {{ (quote.project_type or 'N/A')|replace('_', ' ')|title }}</p>
+                    <p><strong>Finish Tier:</strong> {{ (quote.finish_tier or 'standard')|replace('_', ' ')|title }}</p>
+                    <p><strong>Area:</strong> {{ "{:,.0f}".format(quote.square_footage or 0) }} sq ft</p>
                     <p><strong>Location:</strong> {{ quote.property_address }} (ZIP {{ quote.zip_code }})</p>
                 {% else %}
-                    <p><strong>Service:</strong> {{ quote.service_type|replace('_', ' ')|title }}</p>
-                    <p><strong>Property:</strong> {{ quote.bedrooms }}BR / {{ quote.bathrooms }}BA</p>
-                    <p><strong>Area:</strong> {{ "{:,.0f}".format(quote.square_footage) }} sq ft</p>
+                    <p><strong>Service:</strong> {{ (quote.service_type or 'turnover')|replace('_', ' ')|title }}</p>
+                    <p><strong>Property:</strong> {{ quote.bedrooms or 0 }}BR / {{ quote.bathrooms or 0 }}BA</p>
+                    <p><strong>Area:</strong> {{ "{:,.0f}".format(quote.square_footage or 0) }} sq ft</p>
                     <p><strong>Location:</strong> {{ quote.property_address }} (ZIP {{ quote.zip_code }})</p>
                     {% if quote.add_ons and quote.add_ons|length > 0 %}
                     <p><strong>Add-Ons:</strong> {{ quote.add_ons|join(', ')|replace('_', ' ')|title }}</p>
@@ -118,6 +118,7 @@
                 </div>
             </div>
             
+            {% if ach_routing and ach_account %}
             <!-- ACH / Bank Transfer -->
             <div class="border border-gray-600 rounded-lg p-4">
                 <div class="flex items-center gap-3 mb-2">
@@ -147,11 +148,12 @@
                     </tr>
                 </table>
             </div>
+            {% endif %}
         </div>
         
         <!-- Book Now CTA -->
         <div class="text-center mb-8">
-            <a href="/schedule?brand={{ quote.brand }}&quote_id={{ quote.id }}&access_token={{ access_token }}"
+            <a href="/schedule?brand={{ quote.brand }}&amp;quote_id={{ quote.id }}&amp;access_token={{ access_token }}"
                class="inline-block bg-accent hover:opacity-90 text-white font-bold py-4 px-8 rounded-lg text-lg transition shadow-lg">
                 📅 Book Your 
                 {% if quote.brand == 'construction' %}

@@ -2088,6 +2088,15 @@ def _client_ip(request: Request) -> str:
     return str(chain[0])[:64]
 
 
+async def _read_json_object(request: Request):
+    """Parse a JSON object body, returning None on malformed/non-object input."""
+    try:
+        body = await request.json()
+    except Exception:
+        return None
+    return body if isinstance(body, dict) else None
+
+
 @lru_cache(maxsize=1)
 def _trusted_proxy_networks():
     configured = os.getenv("TRUSTED_PROXY_CIDRS", "").strip()
@@ -6639,8 +6648,12 @@ async def bid_invoice_status(bid_id: int, invoice_id: int, request: Request,
     # a parameter named ``status`` shadows fastapi.status and the redirect below
     # raised "'str' object has no attribute 'HTTP_303_SEE_OTHER'".
     require_admin(request)
-    if not bid_costing.set_invoice_status(db, invoice_id, new_status, _BID_COMPANY,
-                                          collected or None):
+    try:
+        updated = bid_costing.set_invoice_status(db, invoice_id, new_status, _BID_COMPANY,
+                                                 collected or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
         raise HTTPException(status_code=404, detail="Invoice not found")
     ledger_sync.ensure_schema(db)
     ledger_sync.sync_invoice_status(db, invoice_id, _BID_COMPANY)
@@ -17202,17 +17215,27 @@ async def crew_update(crew_id: int, request: Request, db=Depends(get_db),
 async def crew_app_pin(request: Request, db=Depends(get_db)):
     """Change the PIN from inside the installable app."""
     worker = require_worker(request, db=db)
-    body = await request.json()
+    body = await _read_json_object(request)
+    if body is None:
+        return JSONResponse(status_code=400, content={"status": "error",
+                            "message": "Invalid JSON body."})
     current = (body.get("current_pin") or "").strip()
     pin = (body.get("new_pin") or "").strip()
     confirm = (body.get("confirm_pin") or pin).strip()
+    keys = (f"worker-pin:{worker.get('id')}", f"ip:{_client_ip(request)}")
+    wait = login_throttle.locked(db, *keys)
+    if wait:
+        return JSONResponse(status_code=429, content={"status": "error",
+                            "message": f"Too many attempts. Try again in {login_throttle.human(wait)}."})
     with db.cursor() as cur:
         cur.execute("SELECT id, pin_hash FROM crew WHERE id = %s AND is_active = TRUE;",
                     (worker.get("id"),))
         row = cur.fetchone()
     if not row or not _verify_pin(current, row.get("pin_hash") or ""):
+        login_throttle.fail(db, *keys)
         return JSONResponse(status_code=403, content={"status": "error",
                             "message": "Current PIN is incorrect."})
+    login_throttle.clear(db, *keys)
     if pin != confirm:
         return JSONResponse(status_code=400, content={"status": "error",
                             "message": "The new PINs do not match."})
@@ -17337,6 +17360,12 @@ async def crew_job_detail(project_id: int, request: Request, db=Depends(get_db))
             return RedirectResponse(url="/crew", status_code=status.HTTP_303_SEE_OTHER)
         cur.execute("SELECT * FROM projects WHERE id = %s;", (project_id,))
         job = cur.fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        cur.execute("SELECT 1 FROM project_assignments WHERE project_id = %s AND crew_id = %s;",
+                    (project_id, worker.get("id")))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Job not found")
         cur.execute("""
             SELECT c.* FROM project_assignments pa JOIN crew c ON c.id = pa.crew_id
             WHERE pa.project_id = %s;
@@ -17344,6 +17373,8 @@ async def crew_job_detail(project_id: int, request: Request, db=Depends(get_db))
         crew_list = cur.fetchall()
         cur.execute("SELECT * FROM job_photos WHERE project_id = %s ORDER BY uploaded_at DESC;", (project_id,))
         photos = cur.fetchall()
+        for photo in photos:
+            photo["url"] = photo_store.url_for(photo.get("filename") or "")
         cur.execute("SELECT * FROM clock_events WHERE crew_id = %s AND project_id = %s AND punch_out_at IS NULL ORDER BY punch_in_at DESC LIMIT 1;",
                     (worker.get("id"), project_id))
         open_punch = cur.fetchone()
@@ -17377,6 +17408,7 @@ async def crew_clock_in(request: Request, project_id: int = Form(0), lat: str = 
 @app.post("/api/crew/clock-out")
 async def crew_clock_out(request: Request, clock_id: int = Form(0), lat: str = Form(""), lng: str = Form(""), db=Depends(get_db)):
     worker = require_worker(request, db=db)
+    _require_crew_feature(db, "timeclock")
     with db.cursor() as cur:
         cur.execute("SELECT * FROM crew WHERE id = %s;", (worker.get("id"),))
         crew_row = cur.fetchone()
@@ -17425,31 +17457,12 @@ async def crew_add_hours(request: Request, project_id: int = Form(0), work_date:
     # Crew hours come from clocking in and out. Only the owner adds time, from /payroll.
     return RedirectResponse(url="/crew/hours?error=Hours+come+from+clocking+in+and+out.+Ask+the+office+to+add+missed+time.",
                             status_code=status.HTTP_303_SEE_OTHER)
-    with db.cursor() as cur:
-        cur.execute("SELECT * FROM crew WHERE id = %s;", (worker.get("id"),))
-        crew_row = cur.fetchone()
-    if not crew_row:
-        raise HTTPException(status_code=401, detail="Worker not found")
-    try:
-        hrs = float(hours)
-    except (TypeError, ValueError):
-        return RedirectResponse(url=request.headers.get("referer") or "/crew", status_code=status.HTTP_303_SEE_OTHER)
-    if hrs <= 0 or hrs > 24:
-        return RedirectResponse(url=request.headers.get("referer") or "/crew", status_code=status.HTTP_303_SEE_OTHER)
-    wd = work_date or date.today().isoformat()
-    with db.cursor() as cur:
-        cur.execute(
-            "INSERT INTO timesheets (crew_id, project_id, work_date, hours, work_type, source, status, notes) "
-            "VALUES (%s,%s,%s,%s,%s,'manual','submitted',%s);",
-            (crew_row["id"],  project_id or None, wd, hrs, work_type, notes),
-        )
-        db.commit()
-    return RedirectResponse(url=request.headers.get("referer") or "/crew/hours", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.post("/api/crew/hours/{sheet_id}/delete")
 async def crew_delete_hours(sheet_id: int, request: Request, db=Depends(get_db)):
     worker = require_worker(request, db=db)
+    _require_crew_feature(db, "hours")
     with db.cursor() as cur:
         cur.execute("SELECT id FROM timesheets WHERE id = %s AND crew_id = %s AND status = 'submitted';",
                     (sheet_id, worker.get("id")))
@@ -17515,6 +17528,7 @@ async def crew_hours_page(request: Request, db=Depends(get_db)):
         sheets = cur.fetchall()
     return templates.TemplateResponse(request=request, name="crew_hours.html", context={
         "worker": crew_row, "jobs": jobs, "sheets": sheets,
+        "error": request.query_params.get("error"),
     })
 
 @app.get("/crew/pay", response_class=HTMLResponse)
@@ -17574,7 +17588,9 @@ async def worker_app_bank_save(request: Request, db=Depends(get_db)):
     worker = require_worker(request, db=db)
     if not direct_deposit.enabled():
         return JSONResponse(status_code=503, content={"status": "error", "message": "Direct deposit isn't turned on yet. Ask the office."})
-    body = await request.json()
+    body = await _read_json_object(request)
+    if body is None:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid JSON body."})
     if (body.get("account_number") or "") != (body.get("account_number_confirm") or ""):
         return JSONResponse(status_code=400, content={"status": "error", "message": "Account numbers don't match."})
     # A stolen session must not be enough to redirect someone's pay: re-check
@@ -17614,6 +17630,21 @@ async def worker_app_bank_save(request: Request, db=Depends(get_db)):
 @app.post("/api/crew/app/bank/remove")
 async def worker_app_bank_remove(request: Request, db=Depends(get_db)):
     worker = require_worker(request, db=db)
+    if not direct_deposit.enabled():
+        return JSONResponse(status_code=503, content={"status": "error", "message": "Direct deposit isn't turned on yet. Ask the office."})
+    body = await _read_json_object(request)
+    if body is None:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid JSON body."})
+    keys = (f"bank:{worker['id']}", f"ip:{_client_ip(request)}")
+    if login_throttle.locked(db, *keys):
+        return JSONResponse(status_code=429, content={"status": "error", "message": "Too many attempts. Try again later."})
+    with db.cursor() as cur:
+        cur.execute("SELECT id, name, pin_hash FROM crew WHERE id = %s AND is_active = TRUE;", (worker["id"],))
+        crew_row = cur.fetchone()
+    if not crew_row or not _verify_pin((body.get("pin") or "").strip(), crew_row.get("pin_hash") or ""):
+        login_throttle.fail(db, *keys)
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Wrong PIN. Enter your sign-in PIN to confirm."})
+    login_throttle.clear(db, *keys)
     direct_deposit.ensure_schema(db)
     direct_deposit.remove(db, worker["id"])
     return JSONResponse(content={"status": "ok", "on_file": False})
@@ -17728,7 +17759,7 @@ async def worker_app_me(request: Request, db=Depends(get_db)):
         for h in cur.fetchall():
             hours_rows.append({
                 "id": h["id"], "project_id": h["project_id"], "project_name": h["project_name"] or "—",
-                "work_date": h["work_date"].isoformat(), "hours": float(h["hours"] or 0),
+                "work_date": h["work_date"].isoformat() if h["work_date"] else None, "hours": float(h["hours"] or 0),
                 "work_type": h["work_type"], "status": h["status"],
             })
         cur.execute("""
@@ -17743,8 +17774,8 @@ async def worker_app_me(request: Request, db=Depends(get_db)):
                 "hours": float(p["hours"] or 0),
                 "overtime_hours": float(p["overtime_hours"] or 0),
                 "gross_cents": int(p["gross_cents"] or 0),
-                "period_start": p["period_start"].isoformat(),
-                "period_end": p["period_end"].isoformat(),
+                "period_start": p["period_start"].isoformat() if p["period_start"] else None,
+                "period_end": p["period_end"].isoformat() if p["period_end"] else None,
                 "run_status": p["run_status"],
             })
     return JSONResponse(content={
@@ -17848,7 +17879,7 @@ async def worker_app_clock(request: Request, project_id: int = Form(0), action: 
 @app.post("/api/crew/app/hours")
 async def worker_app_hours(request: Request, project_id: int = Form(0), work_date: str = Form(""),
                            hours: str = Form(""), work_type: str = Form("regular"), db=Depends(get_db)):
-    require_worker(request)
+    require_worker(request, db=db)
     # Crew hours come from clocking in and out. Only the owner adds time, from /payroll.
     return JSONResponse(status_code=403, content={"status": "error",
                         "message": "Hours come from clocking in and out. Missed time? Message the office and they'll add it."})
@@ -17901,31 +17932,32 @@ async def worker_app_photos(request: Request, project_id: int = 0, db=Depends(ge
             # A worker can only list photos for a project they are assigned to.
             cur.execute("""
                 SELECT jp.id, jp.project_id, p.name AS project_name, jp.crew_id, c.name AS crew_name,
-                       jp.caption, jp.is_punchlist, jp.filename, jp.created_at
+                       jp.caption, jp.is_punchlist, jp.filename, jp.uploaded_at AS created_at
                 FROM job_photos jp
                 JOIN project_assignments pa ON pa.project_id = jp.project_id AND pa.crew_id = %s
                 LEFT JOIN projects p ON p.id = jp.project_id
                 LEFT JOIN crew c ON c.id = jp.crew_id
-                WHERE jp.project_id = %s ORDER BY jp.created_at DESC LIMIT 200;
+                WHERE jp.project_id = %s ORDER BY jp.uploaded_at DESC LIMIT 200;
             """, (worker.get("id"), project_id))
         else:
             cur.execute("""
                 SELECT jp.id, jp.project_id, p.name AS project_name, jp.crew_id, c.name AS crew_name,
-                       jp.caption, jp.is_punchlist, jp.filename, jp.created_at
+                       jp.caption, jp.is_punchlist, jp.filename, jp.uploaded_at AS created_at
                 FROM job_photos jp
                 JOIN project_assignments pa ON pa.project_id = jp.project_id AND pa.crew_id = %s
                 LEFT JOIN projects p ON p.id = jp.project_id
                 LEFT JOIN crew c ON c.id = jp.crew_id
-                ORDER BY jp.created_at DESC LIMIT 200;
+                ORDER BY jp.uploaded_at DESC LIMIT 200;
             """, (worker.get("id"),))
         photos = []
         for r in cur.fetchall():
+            created_at = r["created_at"]
             photos.append({
                 "id": r["id"], "project_id": r["project_id"], "project_name": r["project_name"],
                 "crew_id": r["crew_id"], "crew_name": r["crew_name"], "caption": r["caption"],
                 "is_punchlist": bool(r["is_punchlist"]),
                 "url": photo_store.url_for(r["filename"]),
-                "created_at": r["created_at"].isoformat(),
+                "created_at": created_at.isoformat() if created_at else None,
             })
     return JSONResponse(content={"photos": photos})
 
@@ -18085,6 +18117,10 @@ async def ws_messages(websocket: WebSocket):
     """
     actor = _message_actor(websocket)
     if not actor:
+        # Accept before closing so the browser WebSocket gets the 1008 close
+        # code (a pre-accept close becomes an HTTP 403 handshake failure and
+        # the client sees 1006 instead).
+        await websocket.accept()
         await websocket.close(code=1008)
         return
     await websocket.accept()
@@ -18202,8 +18238,8 @@ TRAINING_DISCLAIMER = (f"This is {brand.short_name()} company training covering 
 
 
 @app.get("/crew/training", response_class=HTMLResponse)
-async def crew_training_page(request: Request):
-    require_worker(request)
+async def crew_training_page(request: Request, db=Depends(get_db)):
+    require_worker(request, db=db)
     worker = request.state.worker if hasattr(request.state, "worker") else None
     decks = [
         {
@@ -18256,7 +18292,7 @@ DECK_FILENAMES = {
 @app.get("/crew/training/ppt")
 @app.get("/crew/training/ppt/{deck}")
 async def crew_training_ppt(request: Request, db=Depends(get_db), deck: str = "construction"):
-    require_worker(request)
+    require_worker(request, db=db)
     kind = training_service.CONSTRUCTION_DECK_KINDS.get(deck, deck)
     if kind not in DECK_FILENAMES:
         return JSONResponse(status_code=404, content={"ok": False, "error": "Unknown deck"})
@@ -18302,7 +18338,7 @@ async def crew_training_content(request: Request, db=Depends(get_db)):
 
 @app.post("/api/crew/app/training/submit")
 async def crew_training_submit(request: Request, test_slug: str = Form(...), answers: str = Form(...), db=Depends(get_db)):
-    worker = require_worker(request)
+    worker = require_worker(request, db=db)
     _require_crew_feature(db, "training")
     test = training_service.TRAINING_BY_SLUG.get(test_slug)
     if not test:
@@ -21481,15 +21517,24 @@ async def crew_account_page(request: Request, db=Depends(get_db)):
 @app.post("/crew/account/pin")
 async def crew_account_pin(request: Request, current: str = Form(""), pin: str = Form(""),
                            confirm: str = Form(""), db=Depends(get_db)):
-    worker = require_worker(request)
+    worker = require_worker(request, db=db)
     back = "/crew/account"
+    keys = (f"worker-pin:{worker.get('id')}", f"ip:{_client_ip(request)}")
+    wait = login_throttle.locked(db, *keys)
+    if wait:
+        return RedirectResponse(
+            url=back + "?error=" + urllib.parse.quote(
+                f"Too many attempts. Try again in {login_throttle.human(wait)}."),
+            status_code=status.HTTP_303_SEE_OTHER)
     with db.cursor() as cur:
         cur.execute("SELECT id, name, pin_hash FROM crew WHERE id = %s AND is_active = TRUE;",
                     (worker.get("id"),))
         row = cur.fetchone()
     if not row or not _verify_pin((current or "").strip(), row.get("pin_hash") or ""):
+        login_throttle.fail(db, *keys)
         return RedirectResponse(url=back + "?error=" + urllib.parse.quote("Current PIN is incorrect."),
                                 status_code=status.HTTP_303_SEE_OTHER)
+    login_throttle.clear(db, *keys)
     if (pin or "").strip() != (confirm or "").strip():
         return RedirectResponse(url=back + "?error=" + urllib.parse.quote("The new PINs do not match."),
                                 status_code=status.HTTP_303_SEE_OTHER)

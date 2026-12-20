@@ -58,7 +58,7 @@
             {% for p in pay_history %}
             <div class="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center gap-x-4 gap-y-1 flex-wrap text-sm shadow-sm">
                 <span class="font-bold text-slate-800">{{ p.period_start }} → {{ p.period_end }}</span>
-                <span class="px-2 py-0.5 text-xs font-bold rounded-full {% if p.run_status == 'closed' %}bg-emerald-50 text-emerald-700 border border-emerald-200{% else %}bg-amber-50 text-amber-700 border border-amber-200{% endif %}">
+                <span class="px-2 py-0.5 text-xs font-bold rounded-full {% if p.run_status == 'paid' %}bg-emerald-50 text-emerald-700 border border-emerald-200{% else %}bg-amber-50 text-amber-700 border border-amber-200{% endif %}">
                     {{ p.run_status }}
                 </span>
                 <span class="flex-1"></span>

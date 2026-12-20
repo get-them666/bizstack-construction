@@ -39,6 +39,7 @@
             <nav class="flex gap-4">
                 <a href="/admin/quotes" class="text-accent hover:underline">Quotes</a>
                 <a href="/admin/pricing-rules" class="hover:text-accent transition">Pricing Rules</a>
+                <a href="/admin/marketing" class="hover:text-accent transition">Local Marketing</a>
             </nav>
         </div>
     </header>
@@ -145,9 +146,10 @@
                                         class="bg-accent hover:opacity-80 text-white text-xs px-3 py-1 rounded transition">
                                     View
                                 </button>
-                                {% if quote.status.value == 'ai_analyzed' %}
+                                {% if quote.status.value in ['ai_analyzed', 'approved'] %}
                                 <button hx-post="/admin/quotes/{{ quote.id }}/approve"
                                         hx-swap="none"
+                                        hx-on::after-request="if(event.detail.successful) location.reload()"
                                         class="bg-green-600 hover:bg-green-700 text-white text-xs px-3 py-1 rounded transition">
                                     Approve
                                 </button>

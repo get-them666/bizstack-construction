@@ -89,7 +89,7 @@
                         <div class="bg-gray-900 rounded p-3 border border-gray-700">
                             <div class="flex items-center justify-between mb-2">
                                 <span class="text-sm font-bold text-blue-400">📘 Facebook</span>
-                                <button onclick="copyToClipboard('caption-text')" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">Copy</button>
+                                <button onclick="copyToClipboard('caption-text', event)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">Copy</button>
                             </div>
                             <p class="text-xs text-gray-400">Post to Facebook Page with photos</p>
                         </div>
@@ -103,14 +103,14 @@
                         <div class="bg-gray-900 rounded p-3 border border-gray-700">
                             <div class="flex items-center justify-between mb-2">
                                 <span class="text-sm font-bold text-blue-400">⭐ Yelp Portfolio</span>
-                                <button onclick="copyToClipboard('caption-text')" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">Copy</button>
+                                <button onclick="copyToClipboard('caption-text', event)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">Copy</button>
                             </div>
                             <p class="text-xs text-gray-400">Add to Yelp portfolio with photos</p>
                         </div>
                         <div class="bg-gray-900 rounded p-3 border border-gray-700">
                             <div class="flex items-center justify-between mb-2">
                                 <span class="text-sm font-bold text-orange-400">🏪 Marketplace/Craigslist</span>
-                                <button onclick="copyToClipboard('caption-text')" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">Copy</button>
+                                <button onclick="copyToClipboard('caption-text', event)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">Copy</button>
                             </div>
                             <p class="text-xs text-gray-400">Copy for Facebook Marketplace / Craigslist post</p>
                         </div>
@@ -255,11 +255,12 @@
             document.getElementById('generated-caption').classList.remove('hidden');
         }
         
-        function copyToClipboard(textareaId) {
+        function copyToClipboard(textareaId, evt) {
             const textarea = document.getElementById(textareaId);
             const text = textarea.value;
+            const btn = (evt && evt.target) || null;
             navigator.clipboard.writeText(text).then(() => {
-                const btn = event.target;
+                if (!btn) return;
                 const original = btn.textContent;
                 btn.textContent = '✓ Copied!';
                 setTimeout(() => btn.textContent = original, 2000);
@@ -287,12 +288,13 @@
                     }),
                 });
                 
-                const data = await response.json();
+                const data = await response.json().catch(() => ({}));
                 if (data.success) {
                     alert(data.published ? '✅ Post published to Google Business Profile!' : '📝 ' + (data.message || 'Saved as draft.'));
                     location.reload();
                 } else {
-                    alert('Failed: ' + (data.error || 'Unknown error'));
+                    alert(data.message || data.error || 'Failed: publishing is not configured.');
+                    if (data.post_id) location.reload();
                 }
             } catch (e) {
                 alert('Error: ' + e.message);

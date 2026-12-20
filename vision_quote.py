@@ -10,7 +10,9 @@ Every rate below is a placeholder for the owner to retune via env, following the
 EST_* convention already used by estimating_service. Nothing here is a bid.
 """
 
+import math
 import os
+import re
 
 import estimating_service
 
@@ -134,13 +136,19 @@ def detect_scope(vision: dict) -> dict:
     )
     total = sum(sum(v.values()) for v in rooms.values()) or 0.0
     top_room = ranked[0][0] if ranked else ""
-    top_score = sum(ranked[0][1].values()) if ranked else 0.0
-    confidence = round(top_score / total, 3) if total else 0.0
+    top_items = ranked[0][1] if ranked else {}
+    top_score = sum(top_items.values()) if ranked else 0.0
+    # Weight dominance by the absolute confidence of the matched labels too:
+    # a single 0.05 label must not become 1.0 confidence merely because it is
+    # the only room seen.
+    top_mean = (top_score / len(top_items)) if top_items else 0.0
+    confidence = round((top_score / total) * top_mean, 3) if total else 0.0
+    confidence = max(0.0, min(1.0, confidence))
 
     condition = []
     for name, score in merged.items():
         for cue, multiplier in CONDITION_CUES.items():
-            if cue in name:
+            if re.search(rf"(?<![a-z0-9]){re.escape(cue)}(?![a-z0-9])", name):
                 condition.append({"cue": cue, "score": round(score, 4), "multiplier": multiplier})
     condition.sort(key=lambda c: c["score"], reverse=True)
 
@@ -197,13 +205,21 @@ def quote_from_vision(vision: dict | None, sqft: float | None = None) -> dict:
             "scope": scope,
         }
     quote = construction_quote(scope)
-    if sqft and quote.get("available"):
-        quote = {
-            "available": True,
-            "room": scope["room"],
-            "project_type": quote["project_type"],
-            "estimate": estimating_service.estimate(quote["project_type"], None, float(sqft)) or quote["estimate"],
-        }
+    try:
+        sqft_value = float(sqft) if sqft not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        sqft_value = 0.0
+    if not math.isfinite(sqft_value):
+        sqft_value = 0.0
+    if sqft_value > 0 and quote.get("available"):
+        estimate = estimating_service.estimate(quote["project_type"], None, sqft_value)
+        if estimate:
+            quote = {
+                "available": True,
+                "room": scope["room"],
+                "project_type": quote["project_type"],
+                "estimate": estimate,
+            }
     return {
         "available": bool(quote.get("available")),
         "company": "construction",

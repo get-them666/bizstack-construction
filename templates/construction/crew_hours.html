@@ -13,24 +13,14 @@
 
         <h1 class="text-2xl font-black tracking-tight text-slate-900 mb-6">My Hours</h1>
 
-        <div class="bg-white rounded-2xl border border-slate-200 p-5 mb-6">
-            <p class="text-sm font-bold text-slate-900 mb-3">Add manual hours</p>
-            <form method="POST" action="/api/crew/hours" class="grid grid-cols-2 gap-3">
-                <select name="project_id" class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                    <option value="0">General / no job</option>
-                    {% for j in jobs %}<option value="{{ j.id }}">{{ j.name }}</option>{% endfor %}
-                </select>
-                <input type="date" name="work_date" value="{{ '' }}" class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                <input type="number" name="hours" min="0.5" max="24" step="0.25" required placeholder="Hours" class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                <select name="work_type" class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                    <option value="regular">Regular</option>
-                    <option value="overtime">Overtime</option>
-                    <option value="travel">Travel</option>
-                    <option value="material pickup">Material pickup</option>
-                </select>
-                <input type="text" name="notes" placeholder="Notes (optional)" class="col-span-2 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                <button type="submit" class="col-span-2 py-3 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors">+ Add entry</button>
-            </form>
+        {% if error %}
+        <div class="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 text-sm text-amber-800 mb-6">{{ error }}</div>
+        {% endif %}
+
+        <div class="bg-blue-50 border border-blue-200 rounded-2xl p-4 mb-6 text-sm text-blue-800">
+            <p class="font-bold">Hours come from clocking in and out.</p>
+            <p class="text-xs mt-1 text-blue-700">Missed a punch? Message the office and they'll add the time.</p>
+            <a href="/crew/dashboard" class="inline-block mt-3 text-xs font-bold text-blue-700 underline">Back to clock in/out →</a>
         </div>
 
         <p class="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">History</p>
@@ -57,7 +47,7 @@
         </div>
         {% else %}
         <div class="bg-white rounded-2xl border border-slate-200 px-6 py-10 text-center">
-            <p class="text-slate-400 text-sm">No hours logged yet. Clock in from the dashboard, or add them manually above.</p>
+            <p class="text-slate-400 text-sm">No hours logged yet. Clock in from the dashboard to log time.</p>
         </div>
         {% endif %}
     </div>
