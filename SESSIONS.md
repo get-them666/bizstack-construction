@@ -4828,3 +4828,9 @@ Committed and pushed to origin/main: `a989d31` "Fix shared-DB fixture collision 
 - Verified before deploy: full suite against a disposable local Postgres: 1661 passed, 64 skipped, 0 failed; `py_compile` clean.
 - Deployed from the clean deploy dir `/opt/bizstack/construction` (fast-forwarded `12c84d3` -> `902afd2`) with `docker compose build construction && docker compose up -d construction`; container rebuilt and restarted.
 - Post-deploy `scripts/live_smoke.py` with `INBOUND_WEBHOOK_SECRET` loaded from the production env file: 94 passed, 0 failed (all public pages, auth boundaries, sitemap/static assets, brand phone, webhook auth).
+
+## 2026-12-20 - Stripe payments attributed to the right brand's books
+
+- `/api/payments/webhook` hardcoded `company='construction'` for every lead deposit and posted the ledger deposit to the Construction books. It now resolves the brand from checkout metadata, then the lead's `company`, defaulting to construction; deposit checkout metadata includes `company=construction`.
+- Added `_payment_company` and `test_payment_company.py`. Full suite against local Postgres: 1665 passed, 64 skipped.
+- Committed `9b7a5c0`, deployed to the droplet; `scripts/live_smoke.py` 94 passed, 0 failed.
