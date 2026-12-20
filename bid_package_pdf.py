@@ -348,7 +348,7 @@ def generate_bid_package_pdf(bid: dict, costs: list[dict], markup_pct: float = 0
     # not put them in the signed package.
 
     # ---- acceptance ------------------------------------------------------
-    if pdf.get_y() > 225:
+    if pdf.get_y() > 205:
         pdf.add_page()
     _heading(pdf, "Acceptance")
     pdf.set_font("Helvetica", "", 9)
@@ -369,20 +369,39 @@ def generate_bid_package_pdf(bid: dict, costs: list[dict], markup_pct: float = 0
     if signature:
         # Above the rule, not on it: the strokes sit on the line the way a pen
         # would, and the printed name and date go under the rule.
-        pdf.image(signature["png"], x=pdf.l_margin + 2, y=line_y - 13,
-                  w=62, h=12, keep_aspect_ratio=True)
+        try:
+            pdf.image(signature["png"], x=pdf.l_margin + 2, y=line_y - 13,
+                      w=62, h=12, keep_aspect_ratio=True)
+        except Exception:
+            pass
         pdf.set_font("Helvetica", "", 8)
         pdf.set_text_color(90, 90, 90)
-        pdf.text(pdf.l_margin + 88, line_y - 1.5, _txt(signature.get("date") or ""))
+        signed_at = signature.get("signed_at") or signature.get("date") or ""
+        pdf.text(pdf.l_margin + 88, line_y - 1.5, _txt(signed_at))
         pdf.set_text_color(0, 0, 0)
         pdf.set_font("Helvetica", "", 9)
     pdf.line(pdf.l_margin, line_y, pdf.l_margin + 80, line_y)
     pdf.line(pdf.l_margin + 88, line_y, pdf.l_margin + 168, line_y)
     if signature:
         pdf.ln(4)
-        pdf.set_font("Helvetica", "I", 7.5)
-        pdf.set_text_color(110, 110, 110)
-        pdf.cell(85, 4, _txt(f"Signed electronically by {signature.get('name') or ''}"))
+        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(0, 4.5, _txt(signature.get("name") or ""), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "", 8)
+        pdf.set_text_color(60, 60, 60)
+        title = signature.get("title") or "Owner"
+        company_name = signature.get("company") or COMPANY
+        pdf.cell(0, 4.2, _txt(f"{title} / {company_name}"), new_x="LMARGIN", new_y="NEXT")
+        email = signature.get("email") or ""
+        if email:
+            pdf.cell(0, 4.2, _txt(f"Email: {email}"), new_x="LMARGIN", new_y="NEXT")
+        sig_hash = signature.get("document_sha256_full") or signature.get("document_sha256") or ""
+        if sig_hash:
+            pdf.set_font("Helvetica", "", 7.2)
+            pdf.cell(0, 4.0, _txt(f"Verification hash: {sig_hash}"), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", "B", 7.5)
+        pdf.set_text_color(22, 101, 52)
+        pdf.cell(0, 4.2, "Signed (verified)", new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0, 0, 0)
 
     return bytes(pdf.output())

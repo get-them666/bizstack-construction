@@ -4731,3 +4731,49 @@ SIGNALWIRE_* all set ✓
 
 **Follow-up:** manually upload the two >20MB files (IFB drawings + site survey photos) to each bid card; confirm due date/contact details; review/adjust takeoff quantities against drawings before sending.
 
+## 2026-12-17 - Bid signature block rendered on proposal/package/contract + bid detail
+
+- Fixed signed bid proposals/packages/contracts leaving the contractor signature block blank/incomplete. `bid_signing.describe()` now returns full `document_sha256` (and short hash). `_package_signature()` now carries `signed_at` (UTC), `email`, `title`, `company`, and verification hash.
+- Updated `bid_proposal.generate_proposal_pdf`, `bid_package_pdf.generate_bid_package_pdf`, and `build_bid_documents.build_contract` to render the full contractor signature block when a signature exists: stylized signature image, printed name, title/company (BuildStack Construction LLC), signed timestamp (UTC), email, and verification hash + "Signed (verified)". Contract PDF route now uses `_package_signature()` (was manually dropping email/hash).
+- Updated `templates/construction/bid_detail.html` signature section to show the stored signature image + full verification details (name, title/company, signed UTC timestamp, email, hash, Signed checkmark). Added admin-only `GET /api/bids/{bid_id}/signature.png`.
+- Regression test: `test_bid_signature_render.py` (4 passed) verifies describe fields and signature block text in proposal/package/contract PDFs.
+- Validation: `python -m py_compile bid_signing.py bid_proposal.py bid_package_pdf.py build_bid_documents.py construction_main.py` passed. Pyflakes on changed files: no new issues (existing construction_main.py warnings only). Targeted tests: `test_bid_signature_render.py test_site_smoke.py test_frontend_contracts.py` passed (16 passed, 15 warnings). `test_template_js.py` failed with pre-existing Windows/cp1252 UnicodeEncodeError on `worker_app.html` (unrelated). Full suite (Windows, no local Postgres/dropdb): 1481 passed, 21 failed, 53 errors, 66 skipped - failures/errors match known baseline (lead pipeline DB connection + ledger dropdb/createdb). Brand check clean.
+- Prod deploy (159.203.175.39): copied changed files to `/opt/bizstack/construction` (prod git was clean before; local workspace is not a git repo), built/restarted `construction`. Health 200 after restart. Manual prod verification using signed ULTA-2131 Roofing bid 18760 (Shaun David OLeary, 2026-12-17 03:23 UTC, soleary0006@gmail.com, hash 8305e89236225cae): generated proposal/package/contract PDFs all contained name/company/timestamp/email/hash/Signed (verified). Live smoke: 92 passed, 1 failed (voice.swml check requires INBOUND_WEBHOOK_SECRET in smoke env; endpoint auth unchanged). Prod commit `a2312e9` created to leave deploy tree clean; `git push origin main` failed from prod (no GitHub credentials). **Follow-up:** push `a2312e9` from an authenticated workstation and reconcile local non-git workspace with origin/main.
+
+## 2026-12-19 - Full-app audit: voice/Vapi auth, coupon integrity, quote-engine input limits
+
+### Voice / Vapi hardening
+- `construction_main.py`: `/vapi/llm` and `/vapi/llm/chat/completions` now verify a shared secret when one is configured (`VAPI_LLM_SECRET`, falling back to `VAPI_WEBHOOK_SECRET`) via `?key=`, `x-vapi-secret`, `x-vapi-llm-secret`, or `Authorization: Bearer`; unset means open, as before, for local dev and tests. `_verify_vapi_webhook` now compares with `hmac.compare_digest`.
+- Voice tool allowlist: guests get the default safe set (`VOICE_GUEST_TOOLS`); owner tools (SMS/email sends, deposit links, lead/crew/accounting reads, outbound calls, inventory writes) require `VOICE_OWNER_TOOLS_ENABLED=1/true/yes/on`. Enforced in SWML generation, OpenAI tool definitions, the dispatcher, and `/api/voice/tool`.
+- `vapi_service.py`: `_llm_url()` appends the encoded `?key=` so assistant sync PATCHes the authenticated URL; logs redact the key via `_display_url()`.
+- New `test_voice_tool_gating.py` (10 tests): allowlist defaults/opt-in, SWML/OpenAI filtering, dispatch/route refusal, `/vapi/llm` 401/200 with header/query, dedicated-secret precedence, and sync URL/log redaction.
+
+### Coupon integrity
+- `/api/validate-coupon` no longer increments `uses_count` just for validating: `_resolve_coupon` is read-only and `_record_coupon_use` runs once when a lead is actually created (`/submit-lead`, `/instant-quote`).
+- Discounts are always recomputed server-side from the stored coupon rules; the browser's hidden `discount_amount` is never trusted. `/instant-quote` reprices percent coupons against the computed estimate and updates the lead.
+- Fixed a real runtime bug: `math` was used but not imported in `construction_main.py` (coupon validation would have raised `NameError`).
+- New `test_coupon_validation.py` (7 tests): read-only validation, server-side pricing, min-project enforcement only when an amount is known, inactive/expired/exhausted rejection, bad input handling, endpoint JSON.
+
+### Quote-engine input validation (main.py)
+- `/api/quote/submit`: brand allowlist, trimmed/capped fields, email and phone checks, ZIP format, finite square footage/bedrooms/bathrooms bounds, add-on parsing and count limits.
+- `/api/quote/{id}/photos`: file-count and per-quote limits, image MIME check, chunked 15 MB read cap, empty-file rejection, and rollback/cleanup of partial files.
+- `/api/reviews/submit`: rating 1-5, brand allowlist, email check, text caps; a failed owner-alert email no longer breaks the response.
+- `/api/quote/{id}/analyze`: provider restricted to `gemini`/`openai`.
+- `/admin/pricing-rules`: rejects non-finite/negative base amounts and non-positive multipliers.
+- `/admin/marketing/post`: JSON/body validation, caption required, brand/city/hashtag/photo-id caps, unknown platform rejected; it no longer marks Google/Facebook posts as published when the platform APIs are still TODO stubs (returns `published: false`, UI message updated).
+
+### Validation
+- Full construction suite (system Python, `-p no:cacheprovider`, writable `--basetemp`): **1578 passed, 64 skipped, 0 failed, 0 errors** against a disposable PostgreSQL 17 cluster (initdb with trust auth on port 55432 in a temp data dir, stopped and deleted afterwards). An earlier run without a database server gave 1522 passed / 53 environmental errors (missing `dropdb`/`createdb` CLI in `test_ledger.py` and `test_leads_pipeline.py`).
+- Targeted groups after changes: `test_p0_regressions.py test_quote_owner_notification.py test_quote_whole_dollars.py test_finance_intake.py test_voice_tool_gating.py` -> 95 passed, 1 skipped; quote-engine + coupon group -> 17 passed; template/frontend contracts (`test_template_js.py test_frontend_contracts.py test_site_smoke.py test_quote_form_contract.py test_quote_template_security.py test_newsletter_signup.py`) -> 20 passed.
+- `python -m py_compile construction_main.py main.py vapi_service.py` passed. Pyflakes on the quality-gate file set plus `photo_store.py`/`vapi_service.py`: 0 blocking errors (undefined name/syntax), 42 non-blocking warnings. Brand check (`908-7121|9087121|17579087121` in `templates/construction`, `construction_main.py`): clean.
+- Frontend: 96 construction templates parse; static `url_for`/`/static/` references resolve (only dynamic `{{ }}` listing paths are non-literal); Tailwind CSS build compiles (`npm ci` then `tailwindcss ... --minify` to a temp output; 65 KB, only the caniuse-lite staleness warning); `BuildStackBuisnessLLC` Express scaffold JS passes `node --check`.
+- Smoke (TestClient, no local DB): public pages `/`, `/services`, `/quote`, `/get-started`, `/instant-quote`, `/contact`, `/robots.txt`, `/sitemap.xml` -> 200; `/health` -> 503 (DB down, correct); guarded pages return no data; `/api/voice/tool` owner tool refused (503 without auth path); `/media/../../etc/passwd` -> 404 (`photo_store.read` rejects `..` segments).
+
+### Notes / blocked
+- Database-backed tests ran against a disposable local PostgreSQL 17 cluster. External service secrets (email/SMS/payments/CRM) are absent, so live E2E of third-party integrations remains unverified; no production system was touched and nothing was deployed.
+
+## 2026-12-19 - Local dev environment: .env loading + local database
+
+- construction_main.py never loaded .env (no dotenv call anywhere), so local runs ignored the SMTP/IMAP settings and had no DATABASE_URL; the lifespan refused to start. Added a guarded load_dotenv() that runs only when not under pytest - tests keep their own DATABASE_URL handling because some test modules create/drop schema in that database.
+- Created a local izstack_construction database (owner shaun) on the existing PostgreSQL 17 service and added DATABASE_URL, a generated SESSION_COOKIE_SECRET, and a generated ADMIN_PASSWORD to the gitignored .env.
+- Verified after the change: py_compile clean; live uvicorn with lifespan - /health 200, public pages 200, /dashboard and /leads 303 to /login, /bids and /portal/inbox 401; full suite 1578 passed, 64 skipped, 0 failed; pyflakes 0 blocking errors; construction brand check clean. Remaining startup notices are missing external credentials or connectivity (Zoho, SMTP/Gmail token, permit-feed SSL), not code defects.

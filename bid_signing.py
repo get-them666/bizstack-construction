@@ -175,6 +175,7 @@ def describe(row: dict | None) -> dict:
     if not row:
         return {"signed": False}
     when = row.get("signed_at")
+    full_hash = (row.get("document_sha256") or "")
     return {
         "signed": True,
         "id": row.get("id"),
@@ -182,5 +183,6 @@ def describe(row: dict | None) -> dict:
         "email": row.get("signer_email"),
         "signed_at": when.strftime("%Y-%m-%d %H:%M UTC") if hasattr(when, "strftime") else str(when or ""),
         "method": row.get("method") or "drawn",
-        "document_sha256": (row.get("document_sha256") or "")[:16],
+        "document_sha256": full_hash[:16],
+        "document_sha256_full": full_hash,
     }

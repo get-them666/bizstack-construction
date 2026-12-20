@@ -289,7 +289,7 @@
                 
                 const data = await response.json();
                 if (data.success) {
-                    alert('✅ Post published to Google Business Profile!');
+                    alert(data.published ? '✅ Post published to Google Business Profile!' : '📝 ' + (data.message || 'Saved as draft.'));
                     location.reload();
                 } else {
                     alert('Failed: ' + (data.error || 'Unknown error'));

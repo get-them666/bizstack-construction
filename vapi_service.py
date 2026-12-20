@@ -13,6 +13,7 @@ path elsewhere, so this is purely additive.
 import json
 import os
 import threading
+import urllib.parse
 import urllib.request
 
 API_BASE = "https://api.vapi.ai"
@@ -45,8 +46,27 @@ class VapiService:
     def _app_base(self) -> str:
         return (os.getenv("APP_BASE_URL", "") or self._default_base).rstrip("/")
 
+    def _llm_secret(self) -> str:
+        return (os.getenv("VAPI_LLM_SECRET") or os.getenv("VAPI_WEBHOOK_SECRET") or "").strip()
+
     def _llm_url(self) -> str:
-        return f"{self._app_base()}/vapi/llm"
+        url = f"{self._app_base()}/vapi/llm"
+        secret = self._llm_secret()
+        if secret:
+            url += "?" + urllib.parse.urlencode({"key": secret})
+        return url
+
+    @staticmethod
+    def _display_url(url: str) -> str:
+        """URL for logs: never print the shared secret query parameter."""
+        parts = urllib.parse.urlsplit(url or "")
+        if not parts.query:
+            return url or ""
+        query = [
+            (key, "***" if key == "key" else value)
+            for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        ]
+        return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query, safe="*")))
 
     def _sync_assistant_url(self, assistant_id: str) -> None:
         """Make sure the Vapi assistant points its custom-LLM URL back at this app.
@@ -79,7 +99,7 @@ class VapiService:
                     "url": want,
                 },
             })
-            print(f"📞[vapi] assistant {assistant_id} LLM url {current or '(unset)'} -> {want}", flush=True)
+            print(f"📞[vapi] assistant {assistant_id} LLM url {self._display_url(current) or '(unset)'} -> {self._display_url(want)}", flush=True)
         except Exception as e:
             print(f"📞[vapi] could not repoint assistant {assistant_id}: {e}", flush=True)
 

@@ -685,11 +685,15 @@ def build_contract(bid: dict, costs: list[dict], photos: list[Path],
         y = pdf.get_y()
         if stamp:
             # Strokes sit above the rule, printed name and date below it.
-            pdf.image(stamp["png"], x=pdf.l_margin + 2, y=y - 13,
-                      w=62, h=12, keep_aspect_ratio=True)
+            try:
+                pdf.image(stamp["png"], x=pdf.l_margin + 2, y=y - 13,
+                          w=62, h=12, keep_aspect_ratio=True)
+            except Exception:
+                pass
             pdf.set_font("Helvetica", "", 8)
             pdf.set_text_color(90, 90, 90)
-            pdf.text(pdf.l_margin + 92, y - 1.5, _txt(stamp.get("date") or ""))
+            stamp_date = stamp.get("signed_at") or stamp.get("date") or ""
+            pdf.text(pdf.l_margin + 92, y - 1.5, _txt(stamp_date))
             pdf.set_text_color(0, 0, 0)
             pdf.set_font("Helvetica", "B", 9)
         pdf.set_draw_color(0, 0, 0)
@@ -704,7 +708,35 @@ def build_contract(bid: dict, costs: list[dict], photos: list[Path],
         else:
             pdf.cell(90, 4, "Printed name and date")
         pdf.set_text_color(0, 0, 0)
-        pdf.ln(10)
+        pdf.ln(2)
+        if stamp:
+            pdf.set_font("Helvetica", "B", 8.5)
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(0, 4.2, _txt(stamp.get("name") or ""), new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", "", 8)
+            pdf.set_text_color(60, 60, 60)
+            title = stamp.get("title") or ("Owner" if label == "Owner" else "Owner")
+            company_name = stamp.get("company") or (COMPANY if label != "Owner" else "")
+            if label == "Owner" and not stamp.get("company"):
+                # client signature - keep compact
+                pass
+            else:
+                pdf.cell(0, 4.0, _txt(f"{title} / {company_name}" if company_name else title), new_x="LMARGIN", new_y="NEXT")
+            email = stamp.get("email") or ""
+            if email:
+                pdf.cell(0, 4.0, _txt(f"Email: {email}"), new_x="LMARGIN", new_y="NEXT")
+            signed_at = stamp.get("signed_at") or stamp.get("date") or ""
+            if signed_at:
+                pdf.cell(0, 4.0, _txt(f"Signed: {signed_at}"), new_x="LMARGIN", new_y="NEXT")
+            sig_hash = stamp.get("document_sha256_full") or stamp.get("document_sha256") or ""
+            if sig_hash:
+                pdf.set_font("Helvetica", "", 7.0)
+                pdf.cell(0, 3.8, _txt(f"Verification hash: {sig_hash}"), new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", "B", 7.5)
+            pdf.set_text_color(22, 101, 52)
+            pdf.cell(0, 4.0, "Signed (verified)", new_x="LMARGIN", new_y="NEXT")
+            pdf.set_text_color(0, 0, 0)
+        pdf.ln(6)
 
     if signature or client_signature:
         pdf.set_font("Helvetica", "I", 7.5)

@@ -175,3 +175,91 @@ def test_cal_booking_webhook_accepts_signed_cal_payload_and_is_idempotent(quote_
         assert appointment.customer_name == "Test Customer"
         assert appointment.customer_phone == "+15555550100"
         assert appointment.address == "123 Main St"
+
+
+def test_quote_submission_rejects_invalid_fields(quote_engine):
+    _, client, _ = quote_engine
+    valid = {
+        "customer_name": "Test Customer",
+        "customer_email": "customer@example.com",
+        "customer_phone": "+15555550100",
+        "property_address": "123 Main St",
+        "zip_code": "12345",
+        "square_footage": "1200",
+        "brand": "construction",
+        "project_type": "drywall_paint",
+        "finish_tier": "standard",
+    }
+    assert client.post("/api/quote/submit", data=valid).status_code == 200
+    bad_overrides = [
+        {"brand": "evil"},
+        {"customer_email": "not-an-email"},
+        {"zip_code": "abc"},
+        {"square_footage": "0"},
+        {"square_footage": "-10"},
+        {"customer_phone": "123"},
+        {"customer_name": "   "},
+    ]
+    for override in bad_overrides:
+        response = client.post("/api/quote/submit", data={**valid, **override})
+        assert response.status_code == 400, override
+
+
+def test_quote_photo_upload_rejects_non_images_and_oversized_files(quote_engine, monkeypatch):
+    main, client, test_sessions = quote_engine
+    created = _create_quote(client)
+    quote_id = created["quote_id"]
+    headers = {"X-Quote-Access-Token": created["access_token"]}
+
+    bad_type = client.post(
+        f"/api/quote/{quote_id}/photos",
+        headers=headers,
+        files={"photos": ("evil.html", b"<script>alert(1)</script>", "text/html")},
+    )
+    assert bad_type.status_code == 400
+
+    monkeypatch.setattr(main, "MAX_PHOTO_BYTES", 10)
+    too_big = client.post(
+        f"/api/quote/{quote_id}/photos",
+        headers=headers,
+        files={"photos": ("photo.jpg", b"x" * 50, "image/jpeg")},
+    )
+    assert too_big.status_code == 413
+
+    monkeypatch.setattr(main, "MAX_PHOTO_BYTES", 100)
+    ok = client.post(
+        f"/api/quote/{quote_id}/photos",
+        headers=headers,
+        files={"photos": ("photo.jpg", b"x" * 50, "image/jpeg")},
+    )
+    assert ok.status_code == 200
+    with test_sessions() as db:
+        assert db.query(main.Photo).filter_by(quote_id=quote_id).count() == 1
+    leftover = list((main.UPLOAD_DIR / str(quote_id)).glob("*"))
+    assert len(leftover) == 1
+
+
+def test_review_submission_validates_rating_brand_and_survives_email_failure(
+    quote_engine, monkeypatch
+):
+    main, client, test_sessions = quote_engine
+    valid = {
+        "customer_name": "Test Customer",
+        "customer_email": "customer@example.com",
+        "rating": "2",
+        "feedback": "Test feedback",
+        "brand": "construction",
+    }
+    assert client.post("/api/reviews/submit", data={**valid, "rating": "6"}).status_code == 400
+    assert client.post("/api/reviews/submit", data={**valid, "rating": "0"}).status_code == 400
+    assert client.post("/api/reviews/submit", data={**valid, "brand": "evil"}).status_code == 400
+    assert client.post("/api/reviews/submit", data={**valid, "customer_email": "nope"}).status_code == 400
+
+    async def boom(**kwargs):
+        raise RuntimeError("smtp down")
+
+    monkeypatch.setattr(main.email_service, "send_negative_feedback_alert", boom)
+    response = client.post("/api/reviews/submit", data=valid)
+    assert response.status_code == 200
+    with test_sessions() as db:
+        assert db.query(main.CustomerReview).count() == 1
