@@ -10300,6 +10300,19 @@ async def payments_cancel(request: Request):
     return templates.TemplateResponse(request=request, name="payment_cancel.html", context={})
 
 
+def _payment_company(metadata: dict | None, lead: dict | None = None, default: str = "construction") -> str:
+    """Which brand's books a Stripe payment belongs to.
+
+    Checkout metadata is authoritative (it is written by the app that created
+    the session); the lead row is the fallback for older sessions.
+    """
+    for candidate in ((metadata or {}).get("company"), (lead or {}).get("company")):
+        value = str(candidate or "").strip().lower()
+        if value in {"construction", "broom"}:
+            return value
+    return default
+
+
 @app.post("/api/payments/webhook")
 async def payments_webhook(request: Request, db=Depends(get_db)):
     payload = await request.body()
@@ -10373,6 +10386,8 @@ async def payments_webhook(request: Request, db=Depends(get_db)):
                     if cur.fetchone():
                         logger.info("stripe webhook replay for session %s ignored", session_id)
                         return Response(content='{"received": true}', media_type="application/json")
+                cur.execute("SELECT company FROM leads WHERE id = %s;", (int(lead_id),))
+                company = _payment_company(metadata, cur.fetchone())
                 cur.execute(
                     "UPDATE leads SET deposit_status = 'paid', stripe_session_id = %s, deposit_cents = %s, "
                     "status = CASE WHEN status IN ('lost','cancelled','canceled','closed','archived') "
@@ -10382,8 +10397,8 @@ async def payments_webhook(request: Request, db=Depends(get_db)):
                 )
                 cur.execute(
                     "INSERT INTO payments (lead_id, stripe_session_id, stripe_payment_intent_id, amount_cents, currency, company) "
-                    "VALUES (%s, %s, %s, %s, %s, 'construction') RETURNING id;",
-                    (int(lead_id), session.get("id"), payment_intent, amount_total, currency),
+                    "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id;",
+                    (int(lead_id), session.get("id"), payment_intent, amount_total, currency, company),
                 )
                 payment_id = cur.fetchone()["id"]
                 db.commit()
@@ -10393,7 +10408,7 @@ async def payments_webhook(request: Request, db=Depends(get_db)):
             # the day it arrives overstates what was earned.
             try:
                 ledger_sync.ensure_schema(db)
-                ledger_sync.sync_deposit(db, payment_id, company=_BID_COMPANY)
+                ledger_sync.sync_deposit(db, payment_id, company=company)
             except Exception as e:
                 logger.warning("ledger not updated for deposit payment %s: %s", payment_id, e)
 
