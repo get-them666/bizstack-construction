@@ -4,6 +4,52 @@
 
 ---
 
+## 2026-12-21 — Session 65: One Inbound Poller Per Mailbox; Integration Audit
+
+Owner asked to fix Stripe, Zoho card payments and email on both brands. Audit
+found one code defect in construction and several account-level gaps.
+
+**Fixed in code (`b048a74`):**
+- `construction_main._zoho_imap_loop` polled the mailbox through the Mail REST
+  API while `_zoho_mail_loop` polled the same mailbox at the same time. Two
+  concurrent `inbound_email._ingest` runs deadlocked the database
+  (`DeadlockDetected`, seen repeatedly in the container log). The IMAP loop now
+  stands down whenever the REST loop is live and stays as the fallback only.
+- `test_zoho_imap.py` pins both branches (REST live => no IMAP poll; REST
+  unavailable => IMAP poll runs).
+
+**Stripe:** keys on both brands are valid (balance reads) and webhooks are
+registered. The construction webhook URL was registered twice; the duplicate
+(`we_...olNX76Dc`, checkout.session.completed only) was deleted via the API, so
+each URL now has one endpoint. Broom endpoints were already unique.
+
+**Zoho card payments:** construction code is complete but not configured -- no
+`ZOHO_PAYMENTS_ACCOUNT_ID`, no widget key, and the stored OAuth token predates
+the `ZohoPay` scopes (they are in `zoho_oauth.SCOPES`, the consent is not).
+Needs a Zoho re-consent plus the two values from the Zoho Payments console.
+Broom has no Zoho payment code at all (Stripe is its card processor); nothing
+was invented there.
+
+**Email:** construction is healthy (SMTP ok, Zoho probe ok, REST poller
+ingesting). Broom inbound is broken for account-level reasons: the Google OAuth
+client was deleted (`deleted_client` on refresh) and Zoho IMAP access is
+disabled for hello@bizstackperks.com (`[ALERT] You are yet to enable IMAP`).
+Both need console/browser work, not code.
+
+**Gate:** `test_zoho_imap.py` 17/17; full suite 1467 passed with the documented
+Windows/test-DB environment failures (photo-store permissions, no test
+database); pyflakes shows only pre-existing warnings.
+
+**Deploy:** pulled `b048a74` on `/opt/bizstack/construction` (clean tree),
+rebuilt and recreated the container. The first smoke run raced the boot (502s);
+the re-run passed **94/94**. Production tree clean at `b048a74`.
+
+**Still open:** Zoho re-consent + Payments account id/widget key (browser),
+Zoho Mail IMAP toggle + a new Google OAuth client for Broom (browser/console),
+and a decision on whether Broom should get Zoho card payments at all.
+
+---
+
 ## 2026-12-14 — Session 64: Permit-Lead Documents On The Card And In The Portal
 
 Owner asked that the Virginia Beach quote and scope of work live on Andrew's
