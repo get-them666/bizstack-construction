@@ -23,12 +23,16 @@ registered. The construction webhook URL was registered twice; the duplicate
 (`we_...olNX76Dc`, checkout.session.completed only) was deleted via the API, so
 each URL now has one endpoint. Broom endpoints were already unique.
 
-**Zoho card payments:** construction code is complete but not configured -- no
-`ZOHO_PAYMENTS_ACCOUNT_ID`, no widget key, and the stored OAuth token predates
-the `ZohoPay` scopes (they are in `zoho_oauth.SCOPES`, the consent is not).
-Needs a Zoho re-consent plus the two values from the Zoho Payments console.
-Broom has no Zoho payment code at all (Stripe is its card processor); nothing
-was invented there.
+**Zoho card payments:** construction code is complete and the OAuth token already
+carries the `ZohoPay` scopes. The failure was the saved account id: it was the
+Zoho Books organization id (`ZOHO_BOOKS_ORG_ID` = 943958691), not the Payments
+account id. The real id (`945583495`, the `identifier` on the Books
+`zoho_payments` gateway) was verified against the live API ("Payment session is
+invalid" for a fake session, instead of "Account ID provided is invalid") and
+saved to `app_settings`. The widget key is present but could not be verified
+against the gateway key (they differ), so it still needs a glance in the Zoho
+Payments Developer Space. Broom has no Zoho payment code at all (Stripe is its
+card processor); nothing was invented there.
 
 **Email:** construction is healthy (SMTP ok, Zoho probe ok, REST poller
 ingesting). Broom inbound is broken for account-level reasons: the Google OAuth
@@ -44,9 +48,11 @@ database); pyflakes shows only pre-existing warnings.
 rebuilt and recreated the container. The first smoke run raced the boot (502s);
 the re-run passed **94/94**. Production tree clean at `b048a74`.
 
-**Still open:** Zoho re-consent + Payments account id/widget key (browser),
-Zoho Mail IMAP toggle + a new Google OAuth client for Broom (browser/console),
-and a decision on whether Broom should get Zoho card payments at all.
+**Still open:** verify the Zoho Payments widget key in the Developer Space
+(browser), Zoho Mail IMAP toggle + a new Google OAuth client for Broom
+(browser/console), and the SignalWire 10DLC brand/campaign approval -- both are
+`pending` since 2026-10-21, which is why outbound SMS is refused with
+`inactive_campaign`. No API call can approve them.
 
 ---
 
