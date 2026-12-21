@@ -14081,18 +14081,12 @@ def _zoho_imap_loop():
         try:
             import zoho_imap
             import zoho_mail
-            # The Mail REST API needs no IMAP toggle and uses the scope the
-            # connection already carries; IMAP stays as the fallback.
-            if zoho_mail.available() and zoho_mail.inbox_status().get("ok"):
+            # _zoho_mail_loop owns the Mail REST path. Polling the same mailbox
+            # from this thread too ran two ingests of one message at once and
+            # deadlocked the database, so IMAP is only the fallback for when
+            # the REST API is unavailable.
+            if zoho_mail.available():
                 backoff = interval
-                with psycopg.connect(db_url, row_factory=dict_row) as conn:
-                    res = zoho_mail.poll_inbox(
-                        conn, "construction",
-                        os.getenv("SMTP_FROM", "") or "hello@bizstackperks.com")
-                if res.get("error"):
-                    print(f"[zoho-mail] {res['error']}", flush=True)
-                elif res.get("inserted"):
-                    print(f"[zoho-mail] {res}", flush=True)
                 time.sleep(backoff)
                 continue
             st = zoho_imap.status(force=True)

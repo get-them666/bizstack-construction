@@ -144,3 +144,68 @@ def conn_stub():
         def commit(self):
             pass
     return C()
+
+
+# --- one poller per mailbox -----------------------------------------------------
+
+class _StopLoop(BaseException):
+    """Ends the poller's while True without being caught by except Exception."""
+
+
+def _stop_on_sleep(monkeypatch, cm):
+    def _sleep(_seconds):
+        raise _StopLoop()
+    monkeypatch.setattr(cm.time, "sleep", _sleep)
+
+
+def test_imap_loop_leaves_the_mailbox_to_the_rest_loop(monkeypatch):
+    """Two threads ingested the same mailbox and deadlocked the DB.
+
+    When the Mail REST API is available, _zoho_mail_loop owns polling and
+    this loop must not touch the mailbox at all.
+    """
+    import sys
+    import types
+    import construction_main as cm
+
+    polled = []
+    monkeypatch.setitem(sys.modules, "zoho_mail", types.SimpleNamespace(
+        available=lambda: True, inbox_status=lambda: {"ok": True},
+        poll_inbox=lambda *a, **k: polled.append("mail")))
+    monkeypatch.setitem(sys.modules, "zoho_imap", types.SimpleNamespace(
+        status=lambda force=False: {"ok": True},
+        poll_zoho_inbox=lambda *a, **k: polled.append("imap")))
+    monkeypatch.setattr(cm.psycopg, "connect", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("the IMAP loop must not open a connection while REST polls")))
+    _stop_on_sleep(monkeypatch, cm)
+
+    with pytest.raises(_StopLoop):
+        cm._zoho_imap_loop()
+    assert polled == [], "the mailbox is polled exactly once, by the REST loop"
+
+
+def test_imap_loop_still_polls_as_the_fallback(monkeypatch):
+    """When the REST API is unavailable, IMAP remains the inbound path."""
+    import sys
+    import types
+    import construction_main as cm
+
+    polled = []
+    monkeypatch.setitem(sys.modules, "zoho_mail", types.SimpleNamespace(available=lambda: False))
+    monkeypatch.setitem(sys.modules, "zoho_imap", types.SimpleNamespace(
+        status=lambda force=False: {"ok": True},
+        poll_zoho_inbox=lambda *a, **k: polled.append("imap") or {}))
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cm.psycopg, "connect", lambda *a, **k: _Conn())
+    _stop_on_sleep(monkeypatch, cm)
+
+    with pytest.raises(_StopLoop):
+        cm._zoho_imap_loop()
+    assert polled == ["imap"]
