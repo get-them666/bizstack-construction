@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-21 — Session 66: Stripe Add-on Cancellations & Crew Direct Deposit Audit
+
+**Stripe plan cancellations (live BuildStack Construction LLC, `acct_1UAeKoJ6MbAT3Jcc`):**
+- Revenue Recognition monthly plan ($25/mo): cancelled — ends January 6, 2027 (shows "Cancellation scheduled").
+- Stripe Tax Complete ($90/mo): an annual contract (Oct 6, 2026 – Oct 6, 2027). Dashboard only allows scheduling cancellation for October 6, 2027 ("Cancellation scheduled"); plan choices disabled until then. Opened a live Stripe support chat requesting early cancellation and refund/waiver (unused: 0 transactions, no `automatic_tax` in code) — queued "Connecting you to a support agent".
+
+**Negative balance diagnosis:**
+- Balance is **-$320.00**, exactly three $90 Tax Complete fees (Oct 6, Nov 6, Dec 6) plus two $25 Revenue Recognition fees (Nov 6, Dec 6). No customer default/refund/dispute.
+- Pending `+$320.00` inbound transfer "Withdrawal to cover a negative balance" (created Dec 20, expected Dec 28) from the active PNC account ending `5216`; once settled the balance returns to ~$0.
+- The only bank account linked on this account is PNC `••••5216` (payments + Treasury). No dead `••••4343` account is present on `acct_1UAeKoJ6MbAT3Jcc` (that account was on `acct_1U21rk7FqkxpR5Dt`, BizStack Perks LLC).
+- Dec 16 failed Treasury card authorization `NEXTDOOR OPPORTUNITIES` ($109) on `pay_card ••••5711` was declined for insufficient funds and did not affect the balance.
+- Until early Tax cancellation or contract end, the Jan 6, 2027 Tax fee (~$90) will again create a small negative balance.
+
+**Crew direct deposit:** verified all crew have no `stripe_account_id`; the only bank setup in the app is the PNC ACH form at `/app` → Pay (`crew_bank_accounts`, 1 crew with bank on file). Stripe Connect onboarding code in `stripe_service.py` has no callers. Old Stripe emails/links cleaners see can be ignored. Remaining config gaps: `ACH_IMMEDIATE_ORIGIN` and `ACH_ODFI_ROUTING` are unset (owner to supply PNC's 9-digit routing number before the payroll ACH file can build).
+
+---
+
 ## 2026-12-21 — Session 65: One Inbound Poller Per Mailbox; Integration Audit
 
 Owner asked to fix Stripe, Zoho card payments and email on both brands. Audit
