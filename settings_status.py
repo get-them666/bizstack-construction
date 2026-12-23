@@ -140,8 +140,8 @@ def banking_status(ach_missing: list[str], dd_enabled: bool, pay: dict | None = 
 
     Job payments arrive by Zelle, or by ACH from a client who does not use it,
     and are recorded on /pipeline. Payroll leaves the same account: the owner
-    downloads a NACHA file from a finalized run and uploads it to PNC's ACH
-    origination. Stripe is not in either path, so nothing here depends on it.
+    downloads a NACHA file from a finalized run and uploads it to the bank's
+    ACH origination. Stripe is not in either path, so nothing here depends on it.
 
     ``pay`` is ``deposit_instructions.details()``: what clients are told to pay.
     Only the last four digits and the routing number are shown in the owner UI;
