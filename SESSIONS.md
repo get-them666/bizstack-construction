@@ -4930,3 +4930,11 @@ Committed and pushed to origin/main: `a989d31` "Fix shared-DB fixture collision 
 - The 16 held rows need units or a decision before import.
 - The earlier generated HD-xxxx rows (122) have round, unsourced prices. Some overlap in kind with the new list (e.g., vanities, shaker cabinets), so the phone may quote either. Needs an owner decision on which to keep.
 - Importer does not dedupe. Do not rerun with the same file.
+
+## 2026-12-23 — Held starter rows imported (owner: keep every priced row)
+
+**Decision:** owner chose to keep every priced row. Nothing disabled. The 16 held rows from the starter file were imported with prices as supplied. Units kept as given: insulation "per bag or roll" / "per pack or bag", tile "per sq ft (check listing)", paint "starting price" label, two deal-page prices (dealnews).
+
+**Production:** `materials_catalog` 233 → 249 rows, all enabled. No name collisions. Importer run once for this file. Container restarted. `/health` 200. Phone catalog reload confirmed at 249.
+
+**Still open:** the 122 generated HD-xxxx rows remain enabled alongside the new rows, so the phone may quote either price for similar items. Unit questions on the insulation and tile rows are still unanswered.
