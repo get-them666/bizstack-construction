@@ -171,17 +171,23 @@
                 <input name="zelle_handle" autocomplete="off"
                        placeholder="{% if banking.zelle %}{{ banking.zelle }} (saved){% else %}phone or email{% endif %}"
                        class="mt-1 block w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-normal">
-                <span class="mt-1 block text-[11px] font-normal text-slate-400">The phone or email enrolled in PNC's Zelle. Clients send the deposit here first.</span>
+                <span class="mt-1 block text-[11px] font-normal text-slate-400">The phone or email enrolled in your bank's Zelle. Clients send the deposit here first.</span>
+            </label>
+            <label class="block text-xs font-semibold text-slate-700">Bank name
+                <input name="bank_name" autocomplete="off"
+                       placeholder="{% if banking.bank_name %}{{ banking.bank_name }} (saved){% else %}as printed on your routing number{% endif %}"
+                       class="mt-1 block w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-normal">
+                <span class="mt-1 block text-[11px] font-normal text-slate-400">The bank name clients see next to the routing number.</span>
             </label>
             <label class="block text-xs font-semibold text-slate-700">Routing number
                 <input name="pnc_routing_number" inputmode="numeric" maxlength="9" autocomplete="off"
                        placeholder="{% if banking.routing %}{{ banking.routing }} (saved){% else %}9 digits{% endif %}"
                        class="mt-1 block w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-normal font-mono">
-                <span class="mt-1 block text-[11px] font-normal text-slate-400">Bottom-left of a PNC check.</span>
+                <span class="mt-1 block text-[11px] font-normal text-slate-400">Bottom-left of a check.</span>
             </label>
             <label class="block text-xs font-semibold text-slate-700">Account number
                 <input name="pnc_account_number" inputmode="numeric" maxlength="17" autocomplete="off" type="password"
-                       placeholder="{% if banking.on_file %}····{{ banking.last4 }} (saved — leave blank to keep){% else %}PNC business checking{% endif %}"
+                       placeholder="{% if banking.on_file %}····{{ banking.last4 }} (saved — leave blank to keep){% else %}account number{% endif %}"
                        class="mt-1 block w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-normal font-mono">
                 <span class="mt-1 block text-[11px] font-normal text-slate-400">Stored encrypted. Shown only on the client's deposit page, never in this portal.</span>
             </label>

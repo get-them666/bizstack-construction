@@ -57,7 +57,7 @@ def test_nacha_shape(monkeypatch):
 def test_nacha_header_destination_is_blank_plus_routing(monkeypatch):
     """A zero-padded destination is the bug that got a payroll file rejected."""
     monkeypatch.setenv("ACH_IMMEDIATE_DEST", "043000096")
-    monkeypatch.setenv("ACH_IMMEDIATE_ORIGIN", "1201755044")
+    monkeypatch.setenv("ACH_IMMEDIATE_ORIGIN", "1123456789")
     monkeypatch.setenv("ACH_COMPANY_ID", "0134297210")
     monkeypatch.setenv("ACH_ODFI_ROUTING", "04300009")
     text, summary = dd.nacha(
@@ -71,7 +71,7 @@ def test_nacha_header_destination_is_blank_plus_routing(monkeypatch):
 
 def test_validate_nacha_catches_the_old_zero_padded_destination(monkeypatch):
     monkeypatch.setenv("ACH_IMMEDIATE_DEST", "043000096")
-    monkeypatch.setenv("ACH_IMMEDIATE_ORIGIN", "1201755044")
+    monkeypatch.setenv("ACH_IMMEDIATE_ORIGIN", "1123456789")
     monkeypatch.setenv("ACH_COMPANY_ID", "0134297210")
     monkeypatch.setenv("ACH_ODFI_ROUTING", "04300009")
     text, _ = dd.nacha(

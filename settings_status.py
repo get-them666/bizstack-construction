@@ -136,7 +136,7 @@ def phone_status(vapi_configured: bool, signalwire_configured: bool) -> dict:
 
 
 def banking_status(ach_missing: list[str], dd_enabled: bool, pay: dict | None = None) -> dict:
-    """The PNC business checking account, as the owner should read it.
+    """The business checking account, as the owner should read it.
 
     Job payments arrive by Zelle, or by ACH from a client who does not use it,
     and are recorded on /pipeline. Payroll leaves the same account: the owner
@@ -156,7 +156,8 @@ def banking_status(ach_missing: list[str], dd_enabled: bool, pay: dict | None = 
     last4 = digits(pay.get("account_last4") or env("PNC_ACCOUNT_LAST4"))[-4:]
     routing = digits(pay.get("routing") or env("PNC_ROUTING_NUMBER"))[:9]
     return {
-        "bank": env("PNC_BANK_NAME", "PNC Bank"),
+        "bank": pay.get("bank_name") or "bank name not set",
+        "bank_name": pay.get("bank_name") or "",
         "account_type": env("PNC_ACCOUNT_TYPE") or "business checking",
         "last4": last4,
         "routing": routing,

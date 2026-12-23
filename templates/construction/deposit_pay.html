@@ -86,7 +86,7 @@
                 </div>
             </div>
             <dl class="mt-3 divide-y divide-slate-100 text-sm">
-                <div class="flex justify-between py-2"><dt class="text-slate-500">Bank</dt><dd class="font-semibold text-slate-800">PNC Bank</dd></div>
+                {% if pay.bank_name %}<div class="flex justify-between py-2"><dt class="text-slate-500">Bank</dt><dd class="font-semibold text-slate-800">{{ pay.bank_name }}</dd></div>{% endif %}
                 <div class="flex justify-between py-2"><dt class="text-slate-500">Account name</dt><dd class="font-semibold text-slate-800 text-right">{{ co.name }}</dd></div>
                 <div class="flex justify-between py-2"><dt class="text-slate-500">Routing number</dt><dd class="font-semibold text-slate-800 font-mono select-all">{{ pay.routing }}</dd></div>
                 <div class="flex justify-between py-2"><dt class="text-slate-500">Account number</dt><dd class="font-semibold text-slate-800 font-mono select-all">{{ pay.account }}</dd></div>

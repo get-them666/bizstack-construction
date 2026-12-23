@@ -54,6 +54,7 @@ from con_ai_agent import BusinessAIAgent, ModelUnavailable, ToolBudgetExhausted
 import con_ai_agent
 from loan_outreach import start_outreach_tasks
 import brand
+import whatsapp_service
 import documents_service
 import team_messages
 import review_requests
@@ -9214,10 +9215,11 @@ async def save_banking_settings(request: Request, pnc_account_last4: str = Form(
                                 pnc_routing_number: str = Form(""),
                                 zelle_handle: str = Form(""), pnc_account_number: str = Form(""),
                                 pnc_docs_email: str = Form(""),
+                                bank_name: str = Form(""),
                                 db=Depends(get_db)):
     """Store what clients are told to pay, and the account payroll leaves from.
 
-    Zelle handle first, ACH second: both land in the same PNC business checking
+    Zelle handle first, ACH second: both land in the same business checking
     account, so a client whose bank caps Zelle can still pay. The routing number
     goes through the same ABA checksum as crew accounts, and the account number
     is stored Fernet-encrypted under BANK_ENCRYPTION_KEY. The owner UI only ever
@@ -9255,7 +9257,7 @@ async def save_banking_settings(request: Request, pnc_account_last4: str = Form(
             url="/settings?error=The+documents+email+must+be+a+single+email+address#banking",
             status_code=status.HTTP_303_SEE_OTHER)
     try:
-        deposit_instructions.save(lambda k, v: _set_setting(db, k, v), zelle, routing, account)
+        deposit_instructions.save(lambda k, v: _set_setting(db, k, v), zelle, routing, account, bank=bank_name)
     except deposit_instructions.NotConfigured as e:
         return RedirectResponse(url=f"/settings?error={urllib.parse.quote(str(e))}#banking",
                                 status_code=status.HTTP_303_SEE_OTHER)
@@ -10834,6 +10836,150 @@ async def inbound_sms_webhook(
     sxml_payload = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response><Message to="{From}">{ai_reply}</Message></Response>"""
     return Response(content=sxml_payload, media_type="application/xml")
+
+
+def _log_whatsapp_outbound(db, to: str, body: str) -> None:
+    try:
+        with db.cursor() as cur:
+            cur.execute(
+                "INSERT INTO comms_logs (direction, channel, sender, recipient, message_body) "
+                "VALUES ('outbound', 'whatsapp', 'system', %s, %s);",
+                (to, (body or "")[:4000]),
+            )
+        db.commit()
+    except Exception as exc:
+        print(f"[whatsapp] outbound log failed: {exc}", flush=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
+async def _process_whatsapp_message(db, msg: dict) -> None:
+    """One inbound WhatsApp message: log it, honour opt-outs, answer."""
+    sender = "+" + whatsapp_service.digits(msg.get("from"))
+    body = (msg.get("text") or "").strip()
+    message_id = msg.get("message_id") or ""
+
+    # Record the inbound FIRST, so an agent failure can never lose the message.
+    lead_id = None
+    try:
+        with db.cursor() as cur:
+            digits = re.sub(r"\D", "", sender)[-10:]
+            if digits:
+                cur.execute(
+                    "SELECT id FROM leads WHERE company = 'construction' "
+                    "  AND regexp_replace(COALESCE(phone, ''), '\\D', '', 'g') LIKE %s "
+                    "ORDER BY id DESC LIMIT 1;", (f"%{digits}",))
+                row = cur.fetchone()
+                lead_id = row["id"] if row else None
+            cur.execute(
+                "INSERT INTO comms_logs (direction, channel, sender, recipient, message_body, lead_id) "
+                "VALUES ('inbound', 'whatsapp', %s, 'system', %s, %s);", (sender, body, lead_id))
+            if lead_id:
+                cur.execute(
+                    "UPDATE leads SET status = CASE WHEN status IN "
+                    "  ('won','lost','closed','cancelled','archived') THEN status ELSE 'engaged' END, "
+                    "  last_reply_at = CURRENT_TIMESTAMP WHERE id = %s;", (lead_id,))
+        db.commit()
+    except Exception as exc:
+        print(f"[whatsapp] inbound log failed: {exc}", flush=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+    # STOP / UNSUBSCRIBE before the bot gets a word in.
+    if followups.is_opt_out(body):
+        ids = []
+        try:
+            digits = re.sub(r"\D", "", sender)[-10:]
+            with db.cursor() as cur:
+                if digits:
+                    cur.execute("SELECT id FROM leads WHERE company = 'construction' AND regexp_replace(COALESCE(phone,''), '\\D', '', 'g') LIKE %s;", (f"%{digits}",))
+                    ids = [r["id"] for r in cur.fetchall()]
+            db.commit()
+        except Exception as exc:
+            print(f"[whatsapp] opt-out lead lookup failed: {exc}", flush=True)
+        try:
+            import dnc
+            dnc.record_stop_opt_out(db, sender, company_number=os.getenv("SIGNALWIRE_PHONE", ""), reason="STOP")
+        except Exception as exc:
+            print(f"[whatsapp] dnc opt-out write failed: {exc}", flush=True)
+        for lid in ids:
+            try:
+                followups.mark_opted_out(db, lid, "whatsapp", body)
+                zoho_sync.on_opt_out(db, lid)
+            except Exception as exc:
+                print(f"[whatsapp] opt-out bookkeeping failed for {lid}: {exc}", flush=True)
+        reply = (f"You're unsubscribed from {brand.short_name()} messages and won't hear from us "
+                 f"again. Reply START to re-subscribe.")
+        if whatsapp_service.send_message(sender, reply, reply_to=message_id):
+            _log_whatsapp_outbound(db, sender, reply)
+        print(f"[whatsapp] opt-out from {sender}: {len(ids)} lead(s)", flush=True)
+        return
+
+    try:
+        allowed, why = suppression.check_outbound(
+            db, "whatsapp", sender, phone=sender, source="whatsapp-reply", suppression_only=True)
+    except Exception as exc:
+        allowed, why = False, str(exc)
+    if not allowed:
+        print(f"[whatsapp] reply withheld for {sender}: {why}", flush=True)
+        return
+
+    agent = BusinessAIAgent(knowledge_path="construction_knowledge.md", tool_handlers=build_tool_handlers(db, stripe_svc))
+    try:
+        reply = await asyncio.to_thread(agent.process_inbound_text, f"Inbound WhatsApp from {sender}: {body}")
+    except Exception as exc:
+        print(f"[whatsapp] agent failed for {sender}: {exc}", flush=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        reply = ""
+    reply = (reply or "").strip() or (
+        f"Thanks for messaging {brand.short_name()}. We received your message and will "
+        f"follow up shortly. For anything urgent call "
+        f"{(os.getenv('CONSTRUCTION_PHONE') or '(757) 846-9275').strip()}.")
+    if whatsapp_service.send_message(sender, reply, reply_to=message_id):
+        _log_whatsapp_outbound(db, sender, reply)
+
+
+@app.get("/comms/whatsapp-webhook")
+async def whatsapp_webhook_verify(request: Request):
+    """Meta's subscription handshake: echo the challenge only for the right token."""
+    params = request.query_params
+    token = whatsapp_service.verify_token()
+    if (params.get("hub.mode") == "subscribe" and token
+            and hmac.compare_digest(params.get("hub.verify_token") or "", token)):
+        return Response(content=params.get("hub.challenge") or "", media_type="text/plain")
+    return Response(content="Forbidden", status_code=403, media_type="text/plain")
+
+
+@app.post("/comms/whatsapp-webhook")
+async def inbound_whatsapp_webhook(request: Request, db=Depends(get_db)):
+    """Inbound WhatsApp from Meta. Signature-checked, then handled per message."""
+    raw = await request.body()
+    if not whatsapp_service.app_secret():
+        # Fail closed: without the app secret Meta's signature cannot be checked.
+        return Response(content="Webhook secret not configured", status_code=503)
+    if not whatsapp_service.signature_valid(raw, request.headers.get("x-hub-signature-256", "")):
+        return Response(content="Forbidden", status_code=403)
+    try:
+        payload = json.loads(raw or b"{}")
+    except Exception:
+        return {"ok": True}
+    for msg in whatsapp_service.parse_updates(payload):
+        try:
+            await _process_whatsapp_message(db, msg)
+        except Exception as exc:
+            print(f"[whatsapp] message {msg.get('message_id')} failed: {exc}", flush=True)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    return {"ok": True}
 
 
 def _notify_owner_call(from_number: str, call_sid: str) -> None:

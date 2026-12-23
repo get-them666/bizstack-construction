@@ -12,7 +12,7 @@ Organized with the Virginia State Corporation Commission on 2026-10-28:
 VA 23321 (the owner supplied the certificate, order and $100 receipt on
 2026-10-29). Capital S in "BuildStack" — the registered spelling. Before this
 the business traded as "Buildstack Construction Co." (sole proprietorship,
-EIN 20-1755044).
+EIN issued 2002 to the sole proprietor, not the LLC). The LLC runs W-2 payroll, so it needs its own EIN for employment taxes.
 
 `brand.py` is the single source for the name (`name()`, `short_name()`,
 `entity_id()`, `entity_line()`, `mailing_address()`), defaulting to the LLC
@@ -37,7 +37,7 @@ greetings and subject lines; the legal page and footer carry `entity_line()`.
   "Deposits and payroll now run through PNC business checking"). The Stripe
   account still needs the LLC change while any legacy deposit link is open.
 - **10DLC brand** `460486de-…` was registered with TCR as "Buildstack
-  Construction Co.", PRIVATE_PROFIT, EIN 20-1755044. If the LLC has a new EIN
+  Construction Co.", PRIVATE_PROFIT, the sole-proprietorship EIN. If the LLC has a new EIN
   the brand must be updated or re-registered, or the pending campaign will
   fail carrier vetting on an EIN/name mismatch.
 - **Vapi** assistant `80156d94-…` `firstMessage` lives in the Vapi dashboard
@@ -305,8 +305,7 @@ Self Client cannot do redirects; it must be a Server-based client).
   paths. 10DLC registration submitted 2026-10-21 after the owner topped up the
   SignalWire balance and added a card (TCR registration requires Auto Top-Up
   active, which is why a bare account gets `insufficient_balance`): brand
-  `460486de-2b8d-4462-827d-1afcf25089ff` (Buildstack Construction Co., EIN
-  20-1755044, PRIVATE_PROFIT, CONSTRUCTION), campaign `a76073da-4b44-48c3-97ee-2f765f18704d`
+  `460486de-2b8d-4462-827d-1afcf25089ff` (Buildstack Construction Co., sole-proprietorship EIN, PRIVATE_PROFIT, CONSTRUCTION), campaign `a76073da-4b44-48c3-97ee-2f765f18704d`
   ("BuildStack Construction Lead Outreach", MARKETING, lead_generation, samples
   embed (757) 908-7121), number order `0932cce2-a69d-49e6-a615-034d8818ddef`
   (+17578469275). All three were `pending` at submission; carrier review ~1–3

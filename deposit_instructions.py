@@ -5,7 +5,7 @@ from the lead board, but the link now opens a public page that says what is
 due and how to pay it:
 
   1. **Zelle** to the business handle -- instant, no fee, no card.
-  2. **ACH** to the PNC business checking account, quoting the reference, for
+  2. **ACH** to the business checking account, quoting the reference, for
      a client whose bank limits or does not offer Zelle.
 
 Both land in the same account. Every value printed comes from `/settings`:
@@ -31,6 +31,7 @@ KEY_ZELLE = "pay_zelle_handle"
 KEY_ROUTING = "pay_ach_routing"
 KEY_LAST4 = "pay_ach_account_last4"
 KEY_ACCOUNT_ENC = "pay_ach_account_enc"
+KEY_BANK = "pay_bank_name"
 
 LINK_DAYS = 60
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -66,9 +67,12 @@ def format_phone(digits: str) -> str:
     return f"({d[:3]}) {d[3:6]}-{d[6:10]}" if len(d) == 10 else digits
 
 
-def save(put, zelle: str, routing: str, account: str) -> dict:
+def save(put, zelle: str, routing: str, account: str, bank: str = "") -> dict:
     """Store the payment details. ``put(key, value)`` writes to app_settings."""
     zelle = normalize_zelle(zelle)
+    bank = " ".join((bank or "").split())[:60]
+    if bank:
+        put(KEY_BANK, bank)
     routing = "".join(ch for ch in (routing or "") if ch.isdigit())
     account = "".join(ch for ch in (account or "") if ch.isdigit())
     if zelle:
@@ -95,6 +99,7 @@ def details(get) -> dict:
         "has_account": has_account,
         "ach_ready": bool(routing and has_account),
         "ready": bool(zelle or (routing and has_account)),
+        "bank_name": (get(KEY_BANK) or "").strip(),
     }
 
 
@@ -174,7 +179,8 @@ def payment_lines(company_name: str, get, *, phone: str = "",
     if d["zelle"]:
         lines.append(f"Zelle the deposit to {d['zelle_display']} and put {ref} in the memo.")
     if include_ach and d.get("ach_ready"):
-        lines.append(f"Or send an ACH credit to {company_name}: PNC Bank, routing {d['routing']}, "
+        bank = f"{d['bank_name']}, " if d.get("bank_name") else ""
+        lines.append(f"Or send an ACH credit to {company_name}: {bank}routing {d['routing']}, "
                      f"account {d['account']}. Put {ref} in the memo.")
     if not lines:
         lines.append("Reply to this email" + (f" or call {phone}" if phone else "")
