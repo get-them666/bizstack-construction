@@ -4,6 +4,75 @@
 
 ---
 
+## 2026-12-21 — Session 66: Stripe Add-on Cancellations & Crew Direct Deposit Audit
+
+**Stripe plan cancellations (live BuildStack Construction LLC, `acct_1UAeKoJ6MbAT3Jcc`):**
+- Revenue Recognition monthly plan ($25/mo): cancelled — ends January 6, 2027 (shows "Cancellation scheduled").
+- Stripe Tax Complete ($90/mo): an annual contract (Oct 6, 2026 – Oct 6, 2027). Dashboard only allows scheduling cancellation for October 6, 2027 ("Cancellation scheduled"); plan choices disabled until then. Opened a live Stripe support chat requesting early cancellation and refund/waiver (unused: 0 transactions, no `automatic_tax` in code) — queued "Connecting you to a support agent".
+
+**Negative balance diagnosis:**
+- Balance is **-$320.00**, exactly three $90 Tax Complete fees (Oct 6, Nov 6, Dec 6) plus two $25 Revenue Recognition fees (Nov 6, Dec 6). No customer default/refund/dispute.
+- Pending `+$320.00` inbound transfer "Withdrawal to cover a negative balance" (created Dec 20, expected Dec 28) from the active PNC account ending `5216`; once settled the balance returns to ~$0.
+- The only bank account linked on this account is PNC `••••5216` (payments + Treasury). No dead `••••4343` account is present on `acct_1UAeKoJ6MbAT3Jcc` (that account was on `acct_1U21rk7FqkxpR5Dt`, BizStack Perks LLC).
+- Dec 16 failed Treasury card authorization `NEXTDOOR OPPORTUNITIES` ($109) on `pay_card ••••5711` was declined for insufficient funds and did not affect the balance.
+- Until early Tax cancellation or contract end, the Jan 6, 2027 Tax fee (~$90) will again create a small negative balance.
+
+**Crew direct deposit:** verified all crew have no `stripe_account_id`; the only bank setup in the app is the PNC ACH form at `/app` → Pay (`crew_bank_accounts`, 1 crew with bank on file). Stripe Connect onboarding code in `stripe_service.py` has no callers. Old Stripe emails/links cleaners see can be ignored. Remaining config gaps: `ACH_IMMEDIATE_ORIGIN` and `ACH_ODFI_ROUTING` are unset (owner to supply PNC's 9-digit routing number before the payroll ACH file can build).
+
+---
+
+## 2026-12-21 — Session 65: One Inbound Poller Per Mailbox; Integration Audit
+
+Owner asked to fix Stripe, Zoho card payments and email on both brands. Audit
+found one code defect in construction and several account-level gaps.
+
+**Fixed in code (`b048a74`):**
+- `construction_main._zoho_imap_loop` polled the mailbox through the Mail REST
+  API while `_zoho_mail_loop` polled the same mailbox at the same time. Two
+  concurrent `inbound_email._ingest` runs deadlocked the database
+  (`DeadlockDetected`, seen repeatedly in the container log). The IMAP loop now
+  stands down whenever the REST loop is live and stays as the fallback only.
+- `test_zoho_imap.py` pins both branches (REST live => no IMAP poll; REST
+  unavailable => IMAP poll runs).
+
+**Stripe:** keys on both brands are valid (balance reads) and webhooks are
+registered. The construction webhook URL was registered twice; the duplicate
+(`we_...olNX76Dc`, checkout.session.completed only) was deleted via the API, so
+each URL now has one endpoint. Broom endpoints were already unique.
+
+**Zoho card payments:** construction code is complete and the OAuth token already
+carries the `ZohoPay` scopes. The failure was the saved account id: it was the
+Zoho Books organization id (`ZOHO_BOOKS_ORG_ID` = 943958691), not the Payments
+account id. The real id (`945583495`, the `identifier` on the Books
+`zoho_payments` gateway) was verified against the live API ("Payment session is
+invalid" for a fake session, instead of "Account ID provided is invalid") and
+saved to `app_settings`. The widget key is present but could not be verified
+against the gateway key (they differ), so it still needs a glance in the Zoho
+Payments Developer Space. Broom has no Zoho payment code at all (Stripe is its
+card processor); nothing was invented there.
+
+**Email:** construction is healthy (SMTP ok, Zoho probe ok, REST poller
+ingesting). Broom inbound is broken for account-level reasons: the Google OAuth
+client was deleted (`deleted_client` on refresh) and Zoho IMAP access is
+disabled for hello@bizstackperks.com (`[ALERT] You are yet to enable IMAP`).
+Both need console/browser work, not code.
+
+**Gate:** `test_zoho_imap.py` 17/17; full suite 1467 passed with the documented
+Windows/test-DB environment failures (photo-store permissions, no test
+database); pyflakes shows only pre-existing warnings.
+
+**Deploy:** pulled `b048a74` on `/opt/bizstack/construction` (clean tree),
+rebuilt and recreated the container. The first smoke run raced the boot (502s);
+the re-run passed **94/94**. Production tree clean at `b048a74`.
+
+**Still open:** verify the Zoho Payments widget key in the Developer Space
+(browser), Zoho Mail IMAP toggle + a new Google OAuth client for Broom
+(browser/console), and the SignalWire 10DLC brand/campaign approval -- both are
+`pending` since 2026-10-21, which is why outbound SMS is refused with
+`inactive_campaign`. No API call can approve them.
+
+---
+
 ## 2026-12-14 — Session 64: Permit-Lead Documents On The Card And In The Portal
 
 Owner asked that the Virginia Beach quote and scope of work live on Andrew's
@@ -4731,6 +4800,52 @@ SIGNALWIRE_* all set ✓
 
 **Follow-up:** manually upload the two >20MB files (IFB drawings + site survey photos) to each bid card; confirm due date/contact details; review/adjust takeoff quantities against drawings before sending.
 
+## 2026-12-17 - Bid signature block rendered on proposal/package/contract + bid detail
+
+- Fixed signed bid proposals/packages/contracts leaving the contractor signature block blank/incomplete. `bid_signing.describe()` now returns full `document_sha256` (and short hash). `_package_signature()` now carries `signed_at` (UTC), `email`, `title`, `company`, and verification hash.
+- Updated `bid_proposal.generate_proposal_pdf`, `bid_package_pdf.generate_bid_package_pdf`, and `build_bid_documents.build_contract` to render the full contractor signature block when a signature exists: stylized signature image, printed name, title/company (BuildStack Construction LLC), signed timestamp (UTC), email, and verification hash + "Signed (verified)". Contract PDF route now uses `_package_signature()` (was manually dropping email/hash).
+- Updated `templates/construction/bid_detail.html` signature section to show the stored signature image + full verification details (name, title/company, signed UTC timestamp, email, hash, Signed checkmark). Added admin-only `GET /api/bids/{bid_id}/signature.png`.
+- Regression test: `test_bid_signature_render.py` (4 passed) verifies describe fields and signature block text in proposal/package/contract PDFs.
+- Validation: `python -m py_compile bid_signing.py bid_proposal.py bid_package_pdf.py build_bid_documents.py construction_main.py` passed. Pyflakes on changed files: no new issues (existing construction_main.py warnings only). Targeted tests: `test_bid_signature_render.py test_site_smoke.py test_frontend_contracts.py` passed (16 passed, 15 warnings). `test_template_js.py` failed with pre-existing Windows/cp1252 UnicodeEncodeError on `worker_app.html` (unrelated). Full suite (Windows, no local Postgres/dropdb): 1481 passed, 21 failed, 53 errors, 66 skipped - failures/errors match known baseline (lead pipeline DB connection + ledger dropdb/createdb). Brand check clean.
+- Prod deploy (159.203.175.39): copied changed files to `/opt/bizstack/construction` (prod git was clean before; local workspace is not a git repo), built/restarted `construction`. Health 200 after restart. Manual prod verification using signed ULTA-2131 Roofing bid 18760 (Shaun David OLeary, 2026-12-17 03:23 UTC, soleary0006@gmail.com, hash 8305e89236225cae): generated proposal/package/contract PDFs all contained name/company/timestamp/email/hash/Signed (verified). Live smoke: 92 passed, 1 failed (voice.swml check requires INBOUND_WEBHOOK_SECRET in smoke env; endpoint auth unchanged). Prod commit `a2312e9` created to leave deploy tree clean; `git push origin main` failed from prod (no GitHub credentials). **Follow-up:** push `a2312e9` from an authenticated workstation and reconcile local non-git workspace with origin/main.
+
+## 2026-12-19 - Full-app audit: voice/Vapi auth, coupon integrity, quote-engine input limits
+
+### Voice / Vapi hardening
+- `construction_main.py`: `/vapi/llm` and `/vapi/llm/chat/completions` now verify a shared secret when one is configured (`VAPI_LLM_SECRET`, falling back to `VAPI_WEBHOOK_SECRET`) via `?key=`, `x-vapi-secret`, `x-vapi-llm-secret`, or `Authorization: Bearer`; unset means open, as before, for local dev and tests. `_verify_vapi_webhook` now compares with `hmac.compare_digest`.
+- Voice tool allowlist: guests get the default safe set (`VOICE_GUEST_TOOLS`); owner tools (SMS/email sends, deposit links, lead/crew/accounting reads, outbound calls, inventory writes) require `VOICE_OWNER_TOOLS_ENABLED=1/true/yes/on`. Enforced in SWML generation, OpenAI tool definitions, the dispatcher, and `/api/voice/tool`.
+- `vapi_service.py`: `_llm_url()` appends the encoded `?key=` so assistant sync PATCHes the authenticated URL; logs redact the key via `_display_url()`.
+- New `test_voice_tool_gating.py` (10 tests): allowlist defaults/opt-in, SWML/OpenAI filtering, dispatch/route refusal, `/vapi/llm` 401/200 with header/query, dedicated-secret precedence, and sync URL/log redaction.
+
+### Coupon integrity
+- `/api/validate-coupon` no longer increments `uses_count` just for validating: `_resolve_coupon` is read-only and `_record_coupon_use` runs once when a lead is actually created (`/submit-lead`, `/instant-quote`).
+- Discounts are always recomputed server-side from the stored coupon rules; the browser's hidden `discount_amount` is never trusted. `/instant-quote` reprices percent coupons against the computed estimate and updates the lead.
+- Fixed a real runtime bug: `math` was used but not imported in `construction_main.py` (coupon validation would have raised `NameError`).
+- New `test_coupon_validation.py` (7 tests): read-only validation, server-side pricing, min-project enforcement only when an amount is known, inactive/expired/exhausted rejection, bad input handling, endpoint JSON.
+
+### Quote-engine input validation (main.py)
+- `/api/quote/submit`: brand allowlist, trimmed/capped fields, email and phone checks, ZIP format, finite square footage/bedrooms/bathrooms bounds, add-on parsing and count limits.
+- `/api/quote/{id}/photos`: file-count and per-quote limits, image MIME check, chunked 15 MB read cap, empty-file rejection, and rollback/cleanup of partial files.
+- `/api/reviews/submit`: rating 1-5, brand allowlist, email check, text caps; a failed owner-alert email no longer breaks the response.
+- `/api/quote/{id}/analyze`: provider restricted to `gemini`/`openai`.
+- `/admin/pricing-rules`: rejects non-finite/negative base amounts and non-positive multipliers.
+- `/admin/marketing/post`: JSON/body validation, caption required, brand/city/hashtag/photo-id caps, unknown platform rejected; it no longer marks Google/Facebook posts as published when the platform APIs are still TODO stubs (returns `published: false`, UI message updated).
+
+### Validation
+- Full construction suite (system Python, `-p no:cacheprovider`, writable `--basetemp`): **1578 passed, 64 skipped, 0 failed, 0 errors** against a disposable PostgreSQL 17 cluster (initdb with trust auth on port 55432 in a temp data dir, stopped and deleted afterwards). An earlier run without a database server gave 1522 passed / 53 environmental errors (missing `dropdb`/`createdb` CLI in `test_ledger.py` and `test_leads_pipeline.py`).
+- Targeted groups after changes: `test_p0_regressions.py test_quote_owner_notification.py test_quote_whole_dollars.py test_finance_intake.py test_voice_tool_gating.py` -> 95 passed, 1 skipped; quote-engine + coupon group -> 17 passed; template/frontend contracts (`test_template_js.py test_frontend_contracts.py test_site_smoke.py test_quote_form_contract.py test_quote_template_security.py test_newsletter_signup.py`) -> 20 passed.
+- `python -m py_compile construction_main.py main.py vapi_service.py` passed. Pyflakes on the quality-gate file set plus `photo_store.py`/`vapi_service.py`: 0 blocking errors (undefined name/syntax), 42 non-blocking warnings. Brand check (`908-7121|9087121|17579087121` in `templates/construction`, `construction_main.py`): clean.
+- Frontend: 96 construction templates parse; static `url_for`/`/static/` references resolve (only dynamic `{{ }}` listing paths are non-literal); Tailwind CSS build compiles (`npm ci` then `tailwindcss ... --minify` to a temp output; 65 KB, only the caniuse-lite staleness warning); `BuildStackBuisnessLLC` Express scaffold JS passes `node --check`.
+- Smoke (TestClient, no local DB): public pages `/`, `/services`, `/quote`, `/get-started`, `/instant-quote`, `/contact`, `/robots.txt`, `/sitemap.xml` -> 200; `/health` -> 503 (DB down, correct); guarded pages return no data; `/api/voice/tool` owner tool refused (503 without auth path); `/media/../../etc/passwd` -> 404 (`photo_store.read` rejects `..` segments).
+
+### Notes / blocked
+- Database-backed tests ran against a disposable local PostgreSQL 17 cluster. External service secrets (email/SMS/payments/CRM) are absent, so live E2E of third-party integrations remains unverified; no production system was touched and nothing was deployed.
+
+## 2026-12-19 - Local dev environment: .env loading + local database
+
+- construction_main.py never loaded .env (no dotenv call anywhere), so local runs ignored the SMTP/IMAP settings and had no DATABASE_URL; the lifespan refused to start. Added a guarded load_dotenv() that runs only when not under pytest - tests keep their own DATABASE_URL handling because some test modules create/drop schema in that database.
+- Created a local izstack_construction database (owner shaun) on the existing PostgreSQL 17 service and added DATABASE_URL, a generated SESSION_COOKIE_SECRET, and a generated ADMIN_PASSWORD to the gitignored .env.
+- Verified after the change: py_compile clean; live uvicorn with lifespan - /health 200, public pages 200, /dashboard and /leads 303 to /login, /bids and /portal/inbox 401; full suite 1578 passed, 64 skipped, 0 failed; pyflakes 0 blocking errors; construction brand check clean. Remaining startup notices are missing external credentials or connectivity (Zoho, SMTP/Gmail token, permit-feed SSL), not code defects.
 ## 2026-12-17 - Full application audit fixes (quote engine, Crew PWA, enrichment/estimating/vision/bid costing)
 
 ### Changes
@@ -4775,3 +4890,16 @@ respected.
 ### Git
 Committed and pushed to origin/main: `a989d31` "Fix shared-DB fixture collision in test_leads_pipeline".
 
+## 2026-12-19 - Deploy: merged audit fixes to production (construction)
+
+- Reconciled local work with `origin/main` (3 newer commits): merge commit `902afd2`, pushed to `origin/main`.
+- Merged conflicts in `main.py` (quote-engine validation; kept both sides' guards, aligned `square_footage` to the repo contract 100-50,000), `templates/admin/marketing.html`, `SESSIONS.md`; `construction_main.py` auto-merged.
+- Verified before deploy: full suite against a disposable local Postgres: 1661 passed, 64 skipped, 0 failed; `py_compile` clean.
+- Deployed from the clean deploy dir `/opt/bizstack/construction` (fast-forwarded `12c84d3` -> `902afd2`) with `docker compose build construction && docker compose up -d construction`; container rebuilt and restarted.
+- Post-deploy `scripts/live_smoke.py` with `INBOUND_WEBHOOK_SECRET` loaded from the production env file: 94 passed, 0 failed (all public pages, auth boundaries, sitemap/static assets, brand phone, webhook auth).
+
+## 2026-12-20 - Stripe payments attributed to the right brand's books
+
+- `/api/payments/webhook` hardcoded `company='construction'` for every lead deposit and posted the ledger deposit to the Construction books. It now resolves the brand from checkout metadata, then the lead's `company`, defaulting to construction; deposit checkout metadata includes `company=construction`.
+- Added `_payment_company` and `test_payment_company.py`. Full suite against local Postgres: 1665 passed, 64 skipped.
+- Committed `9b7a5c0`, deployed to the droplet; `scripts/live_smoke.py` 94 passed, 0 failed.

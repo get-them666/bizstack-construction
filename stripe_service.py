@@ -127,6 +127,7 @@ class StripeService:
                 "project_type": project_type or "",
                 "customer_name": customer_name,
                 "kind": "deposit",
+                "company": "construction",
             },
             customer_email=customer_email or None,
             success_url=base + "/payments/success?session_id={CHECKOUT_SESSION_ID}",

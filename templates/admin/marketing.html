@@ -290,7 +290,7 @@
                 
                 const data = await response.json().catch(() => ({}));
                 if (data.success) {
-                    alert('Draft saved. Configure Google Business Profile publishing before posts can go live.');
+                    alert(data.published ? '✅ Post published to Google Business Profile!' : '📝 ' + (data.message || 'Saved as draft.'));
                     location.reload();
                 } else {
                     alert(data.message || data.error || 'Failed: publishing is not configured.');

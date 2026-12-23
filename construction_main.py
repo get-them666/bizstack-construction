@@ -14,11 +14,25 @@ Same stack and conventions as the Broom Service app, in its own repo + deploy.
 """
 
 import os
+import sys
+
+# Load a local .env for development runs. Skipped under pytest so tests keep
+# their own (sometimes destructive) DATABASE_URL handling, and a no-op where
+# the deployment injects env vars directly.
+if "pytest" not in sys.modules:
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+    except ImportError:
+        pass
+
 import io
 import csv
 import html
 import json
 import logging
+import math
 import re
 import uuid
 import hmac
@@ -4129,19 +4143,23 @@ def _is_form_bot(honeypot: str, source: str = "") -> bool:
 
 
 # --- Coupon validation endpoint --------------------------------------------
-@app.post("/api/validate-coupon")
-async def validate_coupon(request: Request, db=Depends(get_db)):
-    """Validate a coupon code and return discount details."""
-    try:
-        body = await request.json()
-        code = (body.get("code") or "").strip().upper()
-        project_amount = float(body.get("project_amount") or 0)
-    except Exception:
-        return JSONResponse(status_code=400, content={"valid": False, "message": "Invalid request"})
+def _resolve_coupon(db, code, project_amount=None) -> dict:
+    """Validate a coupon without consuming it.
 
+    Discounts are always computed here from the stored rules; callers must
+    never trust a client-supplied discount amount. ``project_amount`` <= 0
+    means the amount is not known yet (the public forms don't ask for one), so
+    the minimum-project rule is only enforced when an amount is supplied.
+    """
+    code = str(code or "").strip().upper()[:120]
     if not code:
-        return JSONResponse(content={"valid": False, "message": "Please enter a coupon code"})
-
+        return {"valid": False, "message": "Please enter a coupon code"}
+    try:
+        amount = float(project_amount) if project_amount is not None else 0.0
+    except (TypeError, ValueError):
+        amount = 0.0
+    if not math.isfinite(amount) or amount < 0:
+        amount = 0.0
     try:
         with db.cursor() as cur:
             cur.execute(
@@ -4150,61 +4168,104 @@ async def validate_coupon(request: Request, db=Depends(get_db)):
                 (code,),
             )
             row = cur.fetchone()
-            if not row:
-                return JSONResponse(content={"valid": False, "message": "Invalid coupon code"})
+    except Exception as e:
+        print(f"⚠️ coupon validation error: {e}", flush=True)
+        return {"valid": False, "message": "Validation failed", "error": True}
+    if not row:
+        return {"valid": False, "message": "Invalid coupon code"}
 
-            coupon = dict(row)
+    coupon = dict(row)
+    if not coupon.get("active"):
+        return {"valid": False, "message": "This coupon is no longer active"}
 
-            # Check if active
-            if not coupon["active"]:
-                return JSONResponse(content={"valid": False, "message": "This coupon is no longer active"})
+    expires_at = coupon.get("expires_at")
+    if expires_at:
+        from datetime import timezone
+        if getattr(expires_at, "tzinfo", None) is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) > expires_at:
+            return {"valid": False, "message": "This coupon has expired"}
 
-            # Check expiration
-            if coupon["expires_at"]:
-                from datetime import datetime, timezone
-                if datetime.now(timezone.utc) > coupon["expires_at"]:
-                    return JSONResponse(content={"valid": False, "message": "This coupon has expired"})
+    max_uses = int(coupon.get("max_uses") or 0)
+    if max_uses > 0 and int(coupon.get("uses_count") or 0) >= max_uses:
+        return {"valid": False, "message": "This coupon has reached its usage limit"}
 
-            # Check usage limit
-            if coupon["max_uses"] > 0 and coupon["uses_count"] >= coupon["max_uses"]:
-                return JSONResponse(content={"valid": False, "message": "This coupon has reached its usage limit"})
+    min_amount = float(coupon.get("min_project_amount") or 0)
+    if min_amount > 0 and amount > 0 and amount < min_amount:
+        return {"valid": False, "message": f"Minimum project amount is ${min_amount:,.0f}"}
 
-            # Check minimum amount
-            if coupon["min_project_amount"] > 0 and project_amount < coupon["min_project_amount"]:
-                return JSONResponse(content={
-                    "valid": False,
-                    "message": f"Minimum project amount is ${coupon['min_project_amount']:,.0f}"
-                })
+    dtype = str(coupon.get("discount_type") or "").strip().lower()
+    try:
+        value = float(coupon.get("discount_value") or 0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if not math.isfinite(value) or value < 0:
+        value = 0.0
+    if dtype == "flat":
+        discount = min(value, amount) if amount > 0 else value
+    elif dtype == "percent":
+        discount = (amount * min(value, 100.0)) / 100.0
+    else:
+        return {"valid": False, "message": "Invalid coupon code"}
+    discount = max(0.0, round(discount, 2))
 
-            # Calculate discount
-            discount = 0
-            if coupon["discount_type"] == "flat":
-                discount = float(coupon["discount_value"])
-            elif coupon["discount_type"] == "percent":
-                discount = (project_amount * float(coupon["discount_value"])) / 100
+    if dtype == "flat":
+        msg = f"${discount:,.0f} discount applied"
+    else:
+        msg = f"{value:g}% discount applied (${discount:,.0f})"
+    return {
+        "valid": True,
+        "code": str(coupon.get("code") or code),
+        "discount": discount,
+        "type": dtype,
+        "message": msg,
+    }
 
-            # Increment uses_count
+
+def _coupon_for_lead(db, code: str) -> dict | None:
+    """Return the validated coupon result for storing on a lead, or None."""
+    code = str(code or "").strip().upper()[:120]
+    if not code:
+        return None
+    result = _resolve_coupon(db, code, 0)
+    return result if result.get("valid") else None
+
+
+def _record_coupon_use(db, code: str) -> None:
+    """Increment a coupon's use count once, when a lead is actually created."""
+    if not code:
+        return
+    try:
+        with db.cursor() as cur:
             cur.execute(
                 "UPDATE coupons SET uses_count = uses_count + 1 WHERE code = %s;",
                 (code,),
             )
-            db.commit()
-
-            # Build success message
-            if coupon["discount_type"] == "flat":
-                msg = f"${discount:,.0f} discount applied"
-            else:
-                msg = f"{coupon['discount_value']}% discount applied (${discount:,.0f})"
-
-            return JSONResponse(content={
-                "valid": True,
-                "discount": discount,
-                "type": coupon["discount_type"],
-                "message": msg,
-            })
+        db.commit()
     except Exception as e:
-        print(f"⚠️ coupon validation error: {e}", flush=True)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        print(f"⚠️ coupon use count update failed: {e}", flush=True)
+
+
+@app.post("/api/validate-coupon")
+async def validate_coupon(request: Request, db=Depends(get_db)):
+    """Validate a coupon code and return discount details (read-only)."""
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("body must be an object")
+        code = body.get("code")
+        project_amount = body.get("project_amount") or 0
+    except Exception:
+        return JSONResponse(status_code=400, content={"valid": False, "message": "Invalid request"})
+
+    result = _resolve_coupon(db, code, project_amount)
+    if result.pop("error", False):
         return JSONResponse(status_code=500, content={"valid": False, "message": "Validation failed"})
+    return JSONResponse(content=result)
 
 
 @app.post("/submit-lead")
@@ -4265,30 +4326,12 @@ async def submit_lead(
     if goal:
         full_description = f"Goal: {goal}. {description}".strip()
     extra_fields = {"budget": budget, "timeline": timeline, "goal": goal}
-    # Store coupon info if a valid code was applied client-side
-    cc = (coupon_code or "").strip().upper()
-    if cc:
-        # Lightweight server-side check: coupon exists and is active
-        try:
-            with db.cursor() as cur:
-                cur.execute(
-                    "SELECT active, expires_at FROM coupons WHERE code = %s;",
-                    (cc,),
-                )
-                crow = cur.fetchone()
-                if crow and crow["active"]:
-                    from datetime import datetime, timezone
-                    expired = crow["expires_at"] and datetime.now(timezone.utc) > crow["expires_at"]
-                    if not expired:
-                        extra_fields["coupon_code"] = cc
-                        try:
-                            da = float(discount_amount or 0)
-                            if da > 0:
-                                extra_fields["discount_amount"] = da
-                        except (ValueError, TypeError):
-                            pass
-        except Exception as e:
-            print(f"⚠️ coupon check on submit-lead failed (non-fatal): {e}", flush=True)
+    # Coupons are always re-validated and priced server-side; the hidden
+    # discount_amount field from the browser is never trusted.
+    applied_coupon = _coupon_for_lead(db, coupon_code)
+    if applied_coupon:
+        extra_fields["coupon_code"] = applied_coupon["code"]
+        extra_fields["discount_amount"] = applied_coupon["discount"]
     res = lead_intake.intake_lead(
         db, company="construction", source=src, name=name_clean, phone=phone_clean,
         email=email_clean, address=address, description=full_description,
@@ -4299,6 +4342,8 @@ async def submit_lead(
     created = res["created"]
     if not created:
         return JSONResponse(content={"status": "success", "lead_id": lead_id, "duplicate": True})
+    if applied_coupon:
+        _record_coupon_use(db, applied_coupon["code"])
 
     # --- 2. SQLite mirror (best-effort; never blocks the lead) ----------
     try:
@@ -6866,21 +6911,7 @@ async def bid_contract_pdf(bid_id: int, request: Request, db=Depends(get_db)):
     except Exception:
         costs = []
     photos = _project_photo_paths(db, bid_id) + _bid_drawing_paths(db, bid_id)
-    try:
-        bid_signing.ensure_schema(db)
-        signature = bid_signing.describe(
-            bid_signing.latest(db, bid_id, _BID_COMPANY))
-    except Exception:
-        signature = {"signed": False}
-    sig_png = None
-    if signature.get("signed"):
-        try:
-            sig_row = bid_signing.latest(db, bid_id, _BID_COMPANY)
-            sig_png = bid_signing.image_png(db, int(sig_row["id"]))
-        except Exception:
-            sig_png = None
-    sig = {"png": sig_png, "name": signature.get("name") or "",
-           "date": signature.get("signed_at") or ""} if sig_png else None
+    sig = _package_signature(db, bid_id)
     pdf = build_bid_documents.build_contract(dict(bid), costs,
                                              [p for p, _ in photos],
                                              signature=sig,
@@ -10271,6 +10302,19 @@ async def payments_cancel(request: Request):
     return templates.TemplateResponse(request=request, name="payment_cancel.html", context={})
 
 
+def _payment_company(metadata: dict | None, lead: dict | None = None, default: str = "construction") -> str:
+    """Which brand's books a Stripe payment belongs to.
+
+    Checkout metadata is authoritative (it is written by the app that created
+    the session); the lead row is the fallback for older sessions.
+    """
+    for candidate in ((metadata or {}).get("company"), (lead or {}).get("company")):
+        value = str(candidate or "").strip().lower()
+        if value in {"construction", "broom"}:
+            return value
+    return default
+
+
 @app.post("/api/payments/webhook")
 async def payments_webhook(request: Request, db=Depends(get_db)):
     payload = await request.body()
@@ -10344,6 +10388,8 @@ async def payments_webhook(request: Request, db=Depends(get_db)):
                     if cur.fetchone():
                         logger.info("stripe webhook replay for session %s ignored", session_id)
                         return Response(content='{"received": true}', media_type="application/json")
+                cur.execute("SELECT company FROM leads WHERE id = %s;", (int(lead_id),))
+                company = _payment_company(metadata, cur.fetchone())
                 cur.execute(
                     "UPDATE leads SET deposit_status = 'paid', stripe_session_id = %s, deposit_cents = %s, "
                     "status = CASE WHEN status IN ('lost','cancelled','canceled','closed','archived') "
@@ -10353,8 +10399,8 @@ async def payments_webhook(request: Request, db=Depends(get_db)):
                 )
                 cur.execute(
                     "INSERT INTO payments (lead_id, stripe_session_id, stripe_payment_intent_id, amount_cents, currency, company) "
-                    "VALUES (%s, %s, %s, %s, %s, 'construction') RETURNING id;",
-                    (int(lead_id), session.get("id"), payment_intent, amount_total, currency),
+                    "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id;",
+                    (int(lead_id), session.get("id"), payment_intent, amount_total, currency, company),
                 )
                 payment_id = cur.fetchone()["id"]
                 db.commit()
@@ -10364,7 +10410,7 @@ async def payments_webhook(request: Request, db=Depends(get_db)):
             # the day it arrives overstates what was earned.
             try:
                 ledger_sync.ensure_schema(db)
-                ledger_sync.sync_deposit(db, payment_id, company=_BID_COMPANY)
+                ledger_sync.sync_deposit(db, payment_id, company=company)
             except Exception as e:
                 logger.warning("ledger not updated for deposit payment %s: %s", payment_id, e)
 
@@ -11025,7 +11071,8 @@ def _verify_vapi_webhook(request: Request) -> None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Vapi webhook authentication is not configured",
         )
-    if request.query_params.get("key") != expected:
+    supplied = request.query_params.get("key") or ""
+    if not supplied or not hmac.compare_digest(supplied, expected):
         raise HTTPException(status_code=401, detail="bad webhook key")
 
 
@@ -12213,6 +12260,11 @@ def _build_voice_swml(prompt: str, ai_params_extra: dict | None = None,
                             ],
         },
     }
+    allowed_voice_tools = _voice_tool_allowlist()
+    ai_block["SWAIG"]["functions"] = [
+        fn for fn in ai_block["SWAIG"]["functions"]
+        if fn.get("function") in allowed_voice_tools
+    ]
     if static_greeting:
         ai_block["params"]["static_greeting"] = static_greeting
         ai_block["params"]["static_greeting_no_barge"] = False
@@ -12470,10 +12522,11 @@ def _voice_openai_tools() -> list:
         funcs = sw["sections"]["main"][1]["ai"]["SWAIG"].get("functions", [])
     except Exception:
         funcs = []
+    allowed = _voice_tool_allowlist()
     out = []
     for f in funcs:
         name = f.get("function")
-        if not name or name not in VOICE_ALLOWED_TOOLS:
+        if not name or name not in allowed:
             continue
         out.append({
             "type": "function",
@@ -12488,7 +12541,7 @@ def _voice_openai_tools() -> list:
 
 def _voice_tool_dispatch(db, name: str, args: dict) -> str:
     """Run one voice tool and turn its result into spoken text."""
-    if name not in VOICE_ALLOWED_TOOLS:
+    if name not in _voice_tool_allowlist():
         return (f"That isn't something I can do on this call. Call or text us at "
                 f"{company()['phone']} and the office will help.")
     if not isinstance(args, dict):
@@ -12678,14 +12731,45 @@ VOICE_MODEL_DOWN_TEXT = (
 )
 
 
+def _vapi_llm_secret() -> str:
+    """Shared secret Vapi must present on its custom-LLM calls, if configured.
+
+    The endpoint runs tool calls against the live database, so it cannot be an
+    open proxy. ``VAPI_LLM_SECRET`` is preferred; existing deployments that
+    already set ``VAPI_WEBHOOK_SECRET`` are protected without a new secret.
+    When neither is set (local dev / test), the endpoint stays open to match
+    the historical contract.
+    """
+    return (os.getenv("VAPI_LLM_SECRET") or os.getenv("VAPI_WEBHOOK_SECRET") or "").strip()
+
+
+def _verify_vapi_llm(request: Request) -> None:
+    expected = _vapi_llm_secret()
+    if not expected:
+        return
+    supplied = (request.query_params.get("key")
+                or request.headers.get("x-vapi-secret")
+                or request.headers.get("x-vapi-llm-secret")
+                or "").strip()
+    auth = (request.headers.get("authorization") or "").strip()
+    if not supplied and auth.lower().startswith("bearer "):
+        supplied = auth[7:].strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Invalid Vapi LLM credentials")
+
+
 @app.api_route("/vapi/llm", methods=["POST"])
 @app.api_route("/vapi/llm/chat/completions", methods=["POST"])
-async def vapi_llm(request: Request, db=Depends(get_db)):
+async def vapi_llm(request: Request,
+                   _vapi_auth: None = Depends(_verify_vapi_llm),
+                   db=Depends(get_db)):
     """OpenAI-compatible chat completion served to Vapi's customLLM provider.
 
     Runs the same voice prompt + tool harness as the SWML agent, so the brains
     stay entirely in this app. Vapi only supplies the transcript + audio.
     """
+    _verify_vapi_llm(request)
     try:
         payload = await request.json()
     except Exception:
@@ -12771,6 +12855,33 @@ VOICE_ALLOWED_TOOLS = {
     "find_people",
     "navigation_guide",
 }
+
+# Callers (phone / voice assistant) may only trigger these without
+# authentication. Everything else in VOICE_ALLOWED_TOOLS touches money,
+# outbound messaging, crew/lead records, inventory or other back-office data
+# and stays off the voice path unless VOICE_OWNER_TOOLS_ENABLED is set.
+VOICE_GUEST_TOOLS = {
+    "register_lead",
+    "lookup_leads",
+    "estimate_materials",
+    "get_material_price",
+    "search_materials",
+    "lookup_permits",
+    "lookup_property",
+    "quote_project",
+    "navigation_guide",
+}
+
+
+def _env_flag(name: str) -> bool:
+    return (os.getenv(name, "") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _voice_tool_allowlist() -> set:
+    """Tools a caller may trigger over the phone/voice channel."""
+    if _env_flag("VOICE_OWNER_TOOLS_ENABLED"):
+        return set(VOICE_ALLOWED_TOOLS)
+    return set(VOICE_GUEST_TOOLS)
 
 
 def _swaig_tool_response_text(name: str, result) -> str:
@@ -13053,7 +13164,7 @@ async def voice_tool(
 
     print(f"VOICE-TOOL call={function_name}", flush=True)
 
-    if not function_name or function_name not in VOICE_ALLOWED_TOOLS:
+    if not function_name or function_name not in _voice_tool_allowlist():
         return JSONResponse({"response": (
             f"That isn't something I can do on this call. Call or text us at "
             f"{company()['phone']} and the office will help.")})
@@ -13383,33 +13494,15 @@ async def instant_quote_submit(
     # --- save lead FIRST, before computing any quote -------------------
     lead_id = None
     created = False
-    cc = (coupon_code or "").strip().upper()
     iq_extra = {"rental_intent": rental_intent or None}
-    da = 0.0
-    try:
-        da = float(discount_amount or 0)
-    except (ValueError, TypeError):
-        da = 0.0
-    if cc:
-        # Lightweight server-side check: coupon exists and is active
-        try:
-            with db.cursor() as cur:
-                cur.execute(
-                    "SELECT active, expires_at FROM coupons WHERE code = %s;",
-                    (cc,),
-                )
-                crow = cur.fetchone()
-                if crow and crow["active"]:
-                    from datetime import datetime, timezone
-                    expired = crow["expires_at"] and datetime.now(timezone.utc) > crow["expires_at"]
-                    if not expired:
-                        iq_extra["coupon_code"] = cc
-                        if da > 0:
-                            iq_extra["discount_amount"] = da
-                        ctx["coupon_code"] = cc
-                        ctx["discount_amount"] = da
-        except Exception as e:
-            print(f"⚠️ coupon check on instant-quote failed (non-fatal): {e}", flush=True)
+    # Coupons are re-validated and priced server-side; the hidden
+    # discount_amount field from the browser is never trusted.
+    applied_coupon = _coupon_for_lead(db, coupon_code)
+    if applied_coupon:
+        iq_extra["coupon_code"] = applied_coupon["code"]
+        iq_extra["discount_amount"] = applied_coupon["discount"]
+        ctx["coupon_code"] = applied_coupon["code"]
+        ctx["discount_amount"] = applied_coupon["discount"]
     try:
         res = lead_intake.intake_lead(
             db, company="construction", source="instant_quote",
@@ -13429,6 +13522,8 @@ async def instant_quote_submit(
             "We hit a glitch saving your request — please try again or use the get-started form.",
             status=400,
         )
+    if applied_coupon and created:
+        _record_coupon_use(db, applied_coupon["code"])
 
     # --- pipeline hook (best-effort, never blocks the quote) -----------
     try:
@@ -13456,6 +13551,19 @@ async def instant_quote_submit(
         ctx["lead_id"] = lead_id
         ctx["error"] = "We saved your info — but we couldn't auto-detect this property. Please enter your square footage to continue."
         return templates.TemplateResponse(request=request, name="instant_quote.html", context=ctx)
+
+    # Percent coupons depend on the job size: price them against the estimate
+    # now that we have a number (flat coupons were already priced above).
+    if applied_coupon and applied_coupon.get("type") == "percent" and est.get("low_est"):
+        priced = _resolve_coupon(db, applied_coupon["code"], est["low_est"])
+        if priced.get("valid"):
+            applied_coupon = priced
+            ctx["discount_amount"] = priced["discount"]
+            try:
+                from bizstack_leads import store as _lead_store
+                _lead_store.update_lead_fields(db, lead_id, {"discount_amount": priced["discount"]})
+            except Exception as e:
+                print(f"⚠️ instant quote coupon reprice save failed (non-fatal): {e}", flush=True)
 
     # Update the lead description with the actual estimate data now that
     # we have it (we saved first with a placeholder description).
@@ -14119,18 +14227,12 @@ def _zoho_imap_loop():
         try:
             import zoho_imap
             import zoho_mail
-            # The Mail REST API needs no IMAP toggle and uses the scope the
-            # connection already carries; IMAP stays as the fallback.
-            if zoho_mail.available() and zoho_mail.inbox_status().get("ok"):
+            # _zoho_mail_loop owns the Mail REST path. Polling the same mailbox
+            # from this thread too ran two ingests of one message at once and
+            # deadlocked the database, so IMAP is only the fallback for when
+            # the REST API is unavailable.
+            if zoho_mail.available():
                 backoff = interval
-                with psycopg.connect(db_url, row_factory=dict_row) as conn:
-                    res = zoho_mail.poll_inbox(
-                        conn, "construction",
-                        os.getenv("SMTP_FROM", "") or "hello@bizstackperks.com")
-                if res.get("error"):
-                    print(f"[zoho-mail] {res['error']}", flush=True)
-                elif res.get("inserted"):
-                    print(f"[zoho-mail] {res}", flush=True)
                 time.sleep(backoff)
                 continue
             st = zoho_imap.status(force=True)
@@ -19714,11 +19816,20 @@ def _package_signature(db, bid_id: int) -> dict | None:
         if not png:
             return None
         when = row.get("signed_at")
+        when_utc = when.strftime("%Y-%m-%d %H:%M UTC") if hasattr(when, "strftime") else str(when or "")
+        when_date = when.strftime("%B %d, %Y") if hasattr(when, "strftime") else ""
+        full_hash = (row.get("document_sha256") or "")
         return {
             "png": png,
             "name": row.get("signer_name") or "",
-            "date": when.strftime("%B %d, %Y") if hasattr(when, "strftime") else "",
+            "date": when_date,
+            "signed_at": when_utc,
+            "email": row.get("signer_email") or "",
+            "title": "Owner",
             "company": bid_package_pdf.COMPANY,
+            "document_sha256": full_hash[:16],
+            "document_sha256_full": full_hash,
+            "verified": True,
         }
     except Exception as exc:
         # A missing signature table must not cost the owner the document.
@@ -19810,6 +19921,24 @@ async def bid_signature_save(bid_id: int, request: Request,
         return RedirectResponse(url=back, status_code=status.HTTP_303_SEE_OTHER)
     return RedirectResponse(url=f"/bids/{bid_id}?signed=1",
                             status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.get("/api/bids/{bid_id}/signature.png")
+async def bid_signature_image(bid_id: int, request: Request, db=Depends(get_db)):
+    """Serve the stored owner signature image for the bid detail/quote view."""
+    require_admin(request)
+    bid = bid_opportunities.get_bid(db, bid_id, _BID_COMPANY)
+    if not bid:
+        raise HTTPException(status_code=404, detail="Bid not found")
+    bid_signing.ensure_schema(db)
+    row = bid_signing.latest(db, bid_id, _BID_COMPANY)
+    if not row:
+        raise HTTPException(status_code=404, detail="No signature")
+    png = bid_signing.image_png(db, int(row["id"]))
+    if not png:
+        raise HTTPException(status_code=404, detail="No signature image")
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "no-store, max-age=0"})
 
 
 @app.post("/api/bids/{bid_id}/deposit")

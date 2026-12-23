@@ -1011,12 +1011,24 @@
       <section class="bg-white rounded-2xl border border-slate-200 p-5">
         <h2 class="text-sm font-bold uppercase tracking-wide text-slate-500 mb-2">Signature</h2>
         {% if signature.signed %}
-        <div class="flex items-center justify-between gap-3 mb-3">
-          <div>
-            <div class="text-sm font-semibold text-slate-800">{{ signature.name }}</div>
-            <div class="text-xs text-slate-500">{{ signature.signed_at }}{% if signature.email %} · {{ signature.email }}{% endif %}</div>
+        <div class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 mb-3">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-[10px] font-black uppercase tracking-wide text-emerald-700 mb-2">Contractor Signature</p>
+              <div class="bg-white border border-slate-200 rounded-lg p-2 mb-3 max-w-sm">
+                <img src="/api/bids/{{ b.id }}/signature.png" alt="Signature for {{ signature.name }}" class="max-h-20 w-auto object-contain">
+              </div>
+              <div class="text-base font-semibold text-slate-900" style="font-family: Georgia, 'Times New Roman', serif;">{{ signature.name }}</div>
+              <div class="text-xs text-slate-600 mt-0.5">Owner &bull; BuildStack Construction LLC</div>
+              <div class="mt-2 text-xs text-slate-500 space-y-0.5">
+                <div>Signed: <span class="font-medium text-slate-700">{{ signature.signed_at }}</span></div>
+                {% if signature.email %}<div>Email: <span class="font-medium text-slate-700">{{ signature.email }}</span></div>{% endif %}
+                {% if signature.document_sha256 %}<div>Verification hash: <span class="font-mono text-[11px] text-slate-700">{{ signature.document_sha256 }}</span> <span class="ml-1 inline-flex items-center rounded px-1.5 py-0.5 bg-emerald-100 text-emerald-700 font-bold">Signed &#10003;</span></div>{% else %}
+                <div><span class="inline-flex items-center rounded px-1.5 py-0.5 bg-emerald-100 text-emerald-700 font-bold">Signed &#10003;</span></div>{% endif %}
+              </div>
+            </div>
+            <span class="shrink-0 text-[10px] font-black uppercase tracking-wide text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">Signed &#10003;</span>
           </div>
-          <span class="text-[10px] font-black uppercase tracking-wide text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">Signed ✓</span>
         </div>
         <details>
           <summary class="cursor-pointer text-xs text-slate-500 hover:text-indigo-600">Replace signature</summary>

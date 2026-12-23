@@ -4,7 +4,9 @@ from __future__ import annotations
 import hmac
 import inspect
 import json
+import math
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List
@@ -172,6 +174,34 @@ def get_db():
         db.close()
 
 
+_ALLOWED_BRANDS = {"construction", "broom"}
+_ZIP_RE = re.compile(r"^\d{5}(?:-\d{4})?$")
+MAX_PHOTO_BYTES = 15 * 1024 * 1024
+MAX_PHOTOS_PER_UPLOAD = 15
+MAX_PHOTOS_PER_QUOTE = 30
+
+
+def _clean_text(value, max_length: int) -> str:
+    return str(value or "").strip()[:max_length]
+
+
+def _valid_email(value: str) -> bool:
+    value = (value or "").strip()
+    if not value or len(value) > 254 or any(ch.isspace() for ch in value):
+        return False
+    if value.count("@") != 1:
+        return False
+    local, domain = value.split("@", 1)
+    return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
+
+
+def _normalize_brand(value: str) -> str:
+    brand = _clean_text(value, 20).lower()
+    if brand not in _ALLOWED_BRANDS:
+        raise HTTPException(status_code=400, detail="brand must be 'construction' or 'broom'")
+    return brand
+
+
 # ─── Quote Submission Routes ─────────────────────────────────────────────────
 
 @app.get("/instant-quote", response_class=HTMLResponse)
@@ -206,27 +236,42 @@ async def submit_quote(
     """Submit a new quote request."""
     if not quote_access_secret_configured():
         raise HTTPException(status_code=503, detail="Quote access is not configured")
-    if brand not in {"construction", "broom"}:
-        raise HTTPException(status_code=400, detail="brand must be construction or broom")
-    if not (100 <= square_footage <= 50000):
-        raise HTTPException(status_code=400, detail="square_footage must be between 100 and 50000")
-    zip_code = zip_code.strip()
-    if len(zip_code) != 5 or not zip_code.isdigit():
-        raise HTTPException(status_code=400, detail="zip_code must be a 5-digit ZIP code")
+
+    brand = _normalize_brand(brand)
+    customer_name = _clean_text(customer_name, 255)
+    customer_email = _clean_text(customer_email, 254).lower()
+    customer_phone = _clean_text(customer_phone, 50)
+    property_address = _clean_text(property_address, 500)
+    zip_code = _clean_text(zip_code, 10)
+    customer_notes = _clean_text(customer_notes, 4000) or None
+    project_type = _clean_text(project_type, 100) or None
+    finish_tier = _clean_text(finish_tier, 50) or None
+    service_type = _clean_text(service_type, 50) or None
+
+    if not customer_name:
+        raise HTTPException(status_code=400, detail="Customer name is required")
+    if not _valid_email(customer_email):
+        raise HTTPException(status_code=400, detail="A valid email address is required")
+    phone_digits = "".join(ch for ch in customer_phone if ch.isdigit())
+    if not (7 <= len(phone_digits) <= 15):
+        raise HTTPException(status_code=400, detail="A valid phone number is required")
+    if not property_address:
+        raise HTTPException(status_code=400, detail="Property address is required")
+    if not _ZIP_RE.match(zip_code):
+        raise HTTPException(status_code=400, detail="ZIP code must be 5 digits (ZIP+4 allowed)")
+    if not math.isfinite(square_footage) or not (100 <= square_footage <= 50_000):
+        raise HTTPException(status_code=400, detail="Square footage must be between 100 and 50,000")
+    if bedrooms is not None and not (0 <= bedrooms <= 100):
+        raise HTTPException(status_code=400, detail="Bedrooms must be between 0 and 100")
+    if bathrooms is not None and not (0 <= bathrooms <= 100):
+        raise HTTPException(status_code=400, detail="Bathrooms must be between 0 and 100")
     if brand == "construction":
         if project_type and project_type not in {item.value for item in ConstructionProjectType}:
             raise HTTPException(status_code=400, detail="Invalid project_type")
         if finish_tier and finish_tier not in {item.value for item in FinishTier}:
             raise HTTPException(status_code=400, detail="Invalid finish_tier")
-    else:
-        if bedrooms is not None and not (0 <= bedrooms <= 10):
-            raise HTTPException(status_code=400, detail="bedrooms must be between 0 and 10")
-        if bathrooms is not None and not (1 <= bathrooms <= 10):
-            raise HTTPException(status_code=400, detail="bathrooms must be between 1 and 10")
-        if service_type and service_type not in {item.value for item in CleaningServiceType}:
-            raise HTTPException(status_code=400, detail="Invalid service_type")
-
-    import json
+    elif service_type and service_type not in {item.value for item in CleaningServiceType}:
+        raise HTTPException(status_code=400, detail="Invalid service_type")
     parsed_add_ons = []
     for add_on in add_ons or []:
         if add_on.lstrip().startswith("["):
@@ -241,8 +286,13 @@ async def submit_quote(
             parsed_add_ons.extend(decoded_add_ons)
         else:
             parsed_add_ons.append(add_on)
+    parsed_add_ons = [
+        cleaned for cleaned in (_clean_text(item, 100) for item in parsed_add_ons) if cleaned
+    ]
+    if len(parsed_add_ons) > 50:
+        raise HTTPException(status_code=400, detail="Too many add-ons")
     parsed_add_ons = list(dict.fromkeys(parsed_add_ons)) or None
-    
+
     # Create quote record
     quote = Quote(
         brand=brand,
@@ -290,58 +340,71 @@ async def upload_photos(
     quote = db.query(Quote).filter(Quote.id == quote_id).first()
     if not quote:
         raise HTTPException(status_code=404, detail="Quote not found")
-    
-    existing_count = db.query(Photo).filter(Photo.quote_id == quote_id).count()
     if not photos:
-        raise HTTPException(status_code=400, detail="No photos uploaded")
+        raise HTTPException(status_code=400, detail="No photos were uploaded")
+    if len(photos) > MAX_PHOTOS_PER_UPLOAD:
+        raise HTTPException(status_code=413, detail="Too many photos in one upload")
+    existing_count = db.query(Photo).filter(Photo.quote_id == quote_id).count()
     if existing_count + len(photos) > MAX_PHOTOS_PER_QUOTE:
-        raise HTTPException(
-            status_code=400,
-            detail=f"At most {MAX_PHOTOS_PER_QUOTE} photos are allowed per quote",
-        )
+        raise HTTPException(status_code=413, detail="Too many photos for this quote")
 
-    # Validate the whole batch before writing anything to disk or the database.
-    staged = []
+    # Save photos. Read in bounded chunks so an oversized upload cannot exhaust memory.
     photo_paths = []
-    for photo in photos:
-        content_type = (photo.content_type or "").strip().lower()
-        if content_type and not content_type.startswith("image/"):
-            raise HTTPException(
-                status_code=400,
-                detail="Only image uploads are allowed",
+    written_files: list[Path] = []
+    try:
+        for photo in photos:
+            content_type = (photo.content_type or "").strip().lower()[:100]
+            if content_type and not (
+                content_type.startswith("image/") or content_type == "application/octet-stream"
+            ):
+                raise HTTPException(status_code=400, detail="Only image uploads are accepted")
+            filename = quote_photo_storage_filename(photo.filename)
+            file_path = UPLOAD_DIR / str(quote_id) / filename
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            written_files.append(file_path)
+
+            size = 0
+            with open(file_path, "wb") as f:
+                while True:
+                    chunk = await photo.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_PHOTO_BYTES:
+                        raise HTTPException(status_code=413, detail="Photo is too large (15 MB max)")
+                    f.write(chunk)
+            if size == 0:
+                raise HTTPException(status_code=400, detail="Uploaded photo is empty")
+
+            # Create photo record
+            photo_record = Photo(
+                quote_id=quote_id,
+                filename=filename,
+                file_path=str(file_path),
+                file_size=size,
+                mime_type=content_type or "image/jpeg",
             )
-        content = await photo.read()
-        if not content:
-            raise HTTPException(status_code=400, detail="Empty file")
-        if len(content) > MAX_PHOTO_BYTES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Each photo must be {MAX_PHOTO_BYTES // (1024 * 1024)} MB or smaller",
-            )
-        staged.append((photo, content))
+            db.add(photo_record)
+            photo_paths.append(str(file_path))
 
-    for photo, content in staged:
-        filename = quote_photo_storage_filename(photo.filename)
-        file_path = UPLOAD_DIR / str(quote_id) / filename
-        file_path.parent.mkdir(parents=True, exist_ok=True)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        for path in written_files:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    except Exception:
+        db.rollback()
+        for path in written_files:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
-        # Save file
-        with open(file_path, "wb") as f:
-            f.write(content)
-
-        # Create photo record
-        photo_record = Photo(
-            quote_id=quote_id,
-            filename=filename,
-            file_path=str(file_path),
-            file_size=len(content),
-            mime_type=photo.content_type or "image/jpeg",
-        )
-        db.add(photo_record)
-        photo_paths.append(str(file_path))
-    
-    db.commit()
-    
     return JSONResponse({
         "success": True,
         "photos_uploaded": len(photo_paths),
@@ -632,6 +695,11 @@ async def update_pricing_rule(
     db: Session = Depends(get_db),
 ):
     """Create a pricing rule (no rule_id) or update an existing one."""
+    if not math.isfinite(base_amount) or base_amount < 0:
+        raise HTTPException(status_code=400, detail="base_amount must be a non-negative number")
+    if multiplier is not None and (not math.isfinite(multiplier) or multiplier <= 0):
+        raise HTTPException(status_code=400, detail="multiplier must be greater than zero")
+
     def _clean(value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
@@ -665,7 +733,6 @@ async def update_pricing_rule(
             "message": "Pricing rule created",
             "rule_id": rule.id,
         })
-
     rule = db.query(PricingRule).filter(PricingRule.id == rule_id).first()
     if not rule:
         raise HTTPException(status_code=404, detail="Rule not found")
@@ -995,15 +1062,17 @@ async def submit_review(
     db: Session = Depends(get_db),
 ):
     """Submit a review — routes positive to public sites, negative to owner."""
-    if rating < 1 or rating > 5:
+    brand = _normalize_brand(brand)
+    customer_name = _clean_text(customer_name, 255)
+    customer_email = _clean_text(customer_email, 254).lower()
+    feedback = _clean_text(feedback, 4000)
+    if not customer_name:
+        raise HTTPException(status_code=400, detail="Customer name is required")
+    if not _valid_email(customer_email):
+        raise HTTPException(status_code=400, detail="A valid email address is required")
+    if not (1 <= rating <= 5):
         raise HTTPException(status_code=400, detail="Rating must be between 1 and 5")
-    if brand not in {"broom", "construction"}:
-        raise HTTPException(status_code=400, detail="brand must be broom or construction")
-    customer_name = customer_name.strip()
-    customer_email = customer_email.strip()
-    if not customer_name or not customer_email:
-        raise HTTPException(status_code=400, detail="Name and email are required")
-    
+
     review = CustomerReview(
         customer_name=customer_name,
         customer_email=customer_email,
@@ -1018,13 +1087,16 @@ async def submit_review(
     
     # If negative, email owner immediately
     if rating <= 3:
-        await email_service.send_negative_feedback_alert(
-            customer_name=customer_name,
-            customer_email=customer_email,
-            rating=rating,
-            feedback=feedback,
-            brand=brand,
-        )
+        try:
+            await email_service.send_negative_feedback_alert(
+                customer_name=customer_name,
+                customer_email=customer_email,
+                rating=rating,
+                feedback=feedback,
+                brand=brand,
+            )
+        except Exception as exc:
+            print(f"[review] negative feedback alert failed: {exc}", flush=True)
     
     return JSONResponse({
         "success": True,
@@ -1142,33 +1214,34 @@ async def get_completed_photos(db: Session = Depends(get_db)):
 
 @app.post("/admin/marketing/post", dependencies=[Depends(require_admin)])
 async def create_marketing_post(request: Request, db: Session = Depends(get_db)):
-    """Create and optionally publish a marketing post."""
-    import json
-    
+    """Create a marketing post draft from completed-job photos.
+
+    Automatic publishing to Google Business Profile / Facebook is not
+    implemented yet, so this never claims a post went out: it records the
+    draft and reports ``published: False``.
+    """
     try:
         body = await request.json()
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Request body must be valid JSON")
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Request body must be a JSON object")
-    brand = body.get("brand", "broom")
-    if brand not in {"construction", "broom"}:
-        raise HTTPException(status_code=400, detail="brand must be construction or broom")
-    platform = body.get("platform")
-    if platform not in (None, "", "google", "facebook"):
+
+    brand = _normalize_brand(body.get("brand") or "broom")
+    caption = _clean_text(body.get("caption"), 5000)
+    if not caption:
+        raise HTTPException(status_code=400, detail="Caption is required")
+    hashtags = _clean_text(body.get("hashtags"), 500)
+    city_slug = _clean_text(body.get("city_slug"), 100) or None
+    platform = _clean_text(body.get("platform"), 20).lower() or None
+    if platform not in (None, "google", "facebook"):
         raise HTTPException(status_code=400, detail="Unsupported publishing platform")
-    caption = body.get("caption", "")
-    hashtags = body.get("hashtags", "")
-    city_slug = body.get("city_slug")
-    photo_ids = body.get("photo_ids", [])
-    if not isinstance(caption, str) or not isinstance(hashtags, str):
-        raise HTTPException(status_code=400, detail="caption and hashtags must be strings")
-    if city_slug is not None and not isinstance(city_slug, str):
-        raise HTTPException(status_code=400, detail="city_slug must be a string")
-    if not isinstance(photo_ids, list) or any(
-        not isinstance(photo_id, int) or isinstance(photo_id, bool) for photo_id in photo_ids
+    raw_photo_ids = body.get("photo_ids") or []
+    if not isinstance(raw_photo_ids, list) or any(
+        not isinstance(pid, int) or isinstance(pid, bool) for pid in raw_photo_ids
     ):
         raise HTTPException(status_code=400, detail="photo_ids must be a list of integers")
+    photo_ids = raw_photo_ids[:30]
 
     post = MarketingPost(
         brand=brand,
@@ -1200,8 +1273,8 @@ async def create_marketing_post(request: Request, db: Session = Depends(get_db))
 
     return JSONResponse({
         "success": True,
-        "post_id": post.id,
         "published": False,
+        "post_id": post.id,
         "message": "Marketing post saved as draft",
     })
 

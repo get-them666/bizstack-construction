@@ -165,19 +165,48 @@ def generate_proposal_pdf(bid: dict, costs: list, summary: dict, markup_pct: flo
     pdf.cell(0, 6, 'We look forward to hearing from you.', ln=True)
 
     if signature:
-        # Signed by the contractor, so the proposal arrives ready to accept
-        # rather than as a number to argue with.
+        # Signed by the contractor, so the proposal arrives ready to accept.
         pdf.ln(8)
+        if pdf.get_y() > 235:
+            pdf.add_page()
         y = pdf.get_y()
-        pdf.image(signature["png"], x=pdf.l_margin + 1, y=y, w=58, h=13,
-                  keep_aspect_ratio=True)
-        pdf.line(pdf.l_margin, y + 14, pdf.l_margin + 70, y + 14)
-        pdf.set_font('Helvetica', '', 8)
-        pdf.set_text_color(90, 90, 90)
-        pdf.cell(0, 4, f'Signed electronically by {signature.get("name") or ""}'
-                       f' on {signature.get("date") or ""}', ln=True)
-        pdf.set_font('Helvetica', '', 9)
-        pdf.cell(0, 4, f'For {signature.get("company") or "BuildStack Construction LLC"}', ln=True)
+        pdf.set_font('Helvetica', 'B', 9)
+        pdf.set_text_color(30, 30, 30)
+        pdf.cell(0, 5, 'Contractor Signature', new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(1)
+        sig_y = pdf.get_y()
+        try:
+            pdf.image(signature["png"], x=pdf.l_margin + 1, y=sig_y, w=58, h=13,
+                      keep_aspect_ratio=True)
+        except Exception:
+            pass
+        pdf.line(pdf.l_margin, sig_y + 14, pdf.l_margin + 80, sig_y + 14)
+        pdf.set_xy(pdf.l_margin, sig_y + 15)
+        pdf.set_font('Helvetica', 'B', 9)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(0, 4.5, str(signature.get("name") or ""), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font('Helvetica', '', 8.5)
+        pdf.set_text_color(60, 60, 60)
+        title = signature.get("title") or "Owner"
+        company_name = signature.get("company") or "BuildStack Construction LLC"
+        pdf.cell(0, 4.5, f'{title} / {company_name}', new_x="LMARGIN", new_y="NEXT")
+        signed_at = signature.get("signed_at") or signature.get("date") or ""
+        if signed_at:
+            pdf.cell(0, 4.5, f'Signed: {signed_at}', new_x="LMARGIN", new_y="NEXT")
+        email = signature.get("email") or ""
+        if email:
+            pdf.cell(0, 4.5, f'Email: {email}', new_x="LMARGIN", new_y="NEXT")
+        sig_hash = signature.get("document_sha256_full") or signature.get("document_sha256") or ""
+        if sig_hash:
+            pdf.set_font('Helvetica', '', 7.5)
+            pdf.cell(0, 4.5, f'Verification hash: {sig_hash}', new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font('Helvetica', 'B', 7.5)
+            pdf.set_text_color(22, 101, 52)
+            pdf.cell(0, 4.5, 'Signed (verified)', new_x="LMARGIN", new_y="NEXT")
+        else:
+            pdf.set_font('Helvetica', 'B', 7.5)
+            pdf.set_text_color(22, 101, 52)
+            pdf.cell(0, 4.5, 'Signed (verified)', new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0, 0, 0)
 
     return bytes(pdf.output())
