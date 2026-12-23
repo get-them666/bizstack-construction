@@ -1,0 +1,46 @@
+Category,Subcategory,Material / Item,Lowes Brands / Lines,Home Depot Brands / Lines,Unit of Measure,Estimator / Buying Notes
+Kitchen,Cabinetry,Shaker Base & Wall Cabinets,Project Source / Allen + Roth,Hampton Bay / Home Decorators,Linear Foot / Each,Standard unfinished or pre-finished
+Kitchen,Countertops,Quartz or Butcher Block Countertop,Allen + Roth / Allen+Roth Quartz,Hampton Bay / MSI Stone,Sq Ft / Slab,Measure island and perimeter separately
+Kitchen,Plumbing & Fixtures,Pull-Down Kitchen Faucet,Moen / Delta / Kohler,Moen / Delta / Glacier Bay,Each,Check 1-hole vs 3-hole deck plate
+Kitchen,Plumbing & Fixtures,Undermount Stainless Steel Sink,Kraus / Kohler / Elkay,Kraus / Glacier Bay / Ruvati,Each,16 or 18 gauge recommended
+Kitchen,Plumbing & Fixtures,Garbage Disposal (3/4 HP),InSinkErator / Moen,InSinkErator / Waste King,Each,Include power cord kit if needed
+Kitchen,Tile & Backsplash,Subway or Mosaic Backsplash Tile,Style Selections / American Olean,MSI / Daltile / Jeffrey Court,Sq Ft,Add 10-15% overage for cuts
+Kitchen,Tile & Backsplash,Thin-Set Mortar & Un-sanded/Sanded Grout,MAPEI,Custom Building Products (VersaBond/Polyblend),Bag / Tub,Match grout type to joint width
+Kitchen,Appliances,"Appliance Package (Range, Fridge, Dishwasher, Microwave)",Whirlpool / GE / LG / Samsung,Whirlpool / GE / LG / Samsung,Package / Each,Verify cutout dimensions and 240V/gas lines
+Bathroom,Vanity & Storage,Bathroom Vanity with Top,Allen + Roth / Style Selections,Home Decorators Collection / Glacier Bay,Each,Confirm plumbing rough-in alignment
+Bathroom,Plumbing & Fixtures,"Toilet (Elongated, 1.28 GPF)",Kohler / American Standard / Project Source,Kohler / American Standard / Glacier Bay,Each,"Include wax ring, closet bolts, and supply line"
+Bathroom,Plumbing & Fixtures,Shower Valve & Trim Kit,Delta / Moen / Kohler,Delta / Moen / Pfister,Each,Ensure rough-in valve matches trim brand
+Bathroom,Plumbing & Fixtures,Bathroom Sink Faucet,Moen / Delta / Project Source,Moen / Delta / Glacier Bay,Each,Match 4-in centerset or 8-in widespread
+Bathroom,Waterproofing & Tile,Cement Backer Board (1/2 in. or 1/4 in.),James Hardie (HardieBacker) / USG Durock,James Hardie (HardieBacker) / USG Durock,Sheet (3x5 ft),Use alkali-resistant mesh tape on seams
+Bathroom,Waterproofing & Tile,Waterproofing Membrane,MAPEI Mapelastic AquaDefense,Custom Building Products RedGard,Gallon,Apply 2 coats per manufacturer specs
+Bathroom,Waterproofing & Tile,Porcelain Floor & Shower Wall Tile,Style Selections / American Olean,Daltile / MSI / TrafficMaster,Sq Ft,Use slip-resistant tile on shower pan
+Bathroom,Ventilation,Bathroom Exhaust Fan (with Humidity Sensor),Broan-NuTone / Utilitech,Broan-NuTone / Hampton Bay,Each,Size CFM to bathroom square footage
+Flooring,Hard Surface,Luxury Vinyl Plank (LVP) Flooring,SmartCore / Pergo / Stainmaster,Lifeproof / TrafficMaster / Pergo,Sq Ft,Look for 20-mil wear layer for high traffic
+Flooring,Hard Surface,Engineered Hardwood or Laminate,Pergo / Bruce / Stainmaster,Pergo / Bruce / Home Decorators,Sq Ft,Acclimate boxes 48-72 hours before install
+Flooring,Carpet,Carpet & Moisture-Barrier Carpet Pad,Stainmaster / Style Selections,TrafficMaster / Lifeproof,Sq Ft,Usually sold with installation promos
+Flooring,Subfloor & Trim,"Underlayment, Transition Strips & Quarter Round",Pergo / Blue Hawk / ReliaBilt,TrafficMaster / Zamma / EverTrue,Each / Roll,Check if LVP already has attached pad
+Framing & Drywall,Lumber,2x4 and 2x6 Kiln-Dried Framing Studs,Severe Weather / Top Choice,WeatherShield / Generic Framing Lumber,Each,Inspect boards for warping/crowning
+Framing & Drywall,Subflooring,3/4 in. Tongue-and-Groove OSB Subfloor,Advantech / Georgia-Pacific,Advantech / LP / Georgia-Pacific,Sheet (4x8 ft),Use subfloor adhesive + ring-shank nails/screws
+Framing & Drywall,Drywall,1/2 in. Standard & Moisture-Resistant (Green/Purple) Drywall,National Gypsum (Gold Bond) / USG,USG Sheetrock,Sheet (4x8 or 4x12),Use mold-resistant boards in wet areas
+Framing & Drywall,Drywall Finishing,"Joint Compound, Paper/Mesh Tape & Corner Bead",USG / Marshalltown / Strait-Flex,USG Sheetrock / Strait-Flex,Bucket / Roll,All-purpose + lightweight topping compound
+Framing & Drywall,Insulation,Fiberglass Batt or Mineral Wool Insulation,Owens Corning / Johns Manville / Rockwool,Owens Corning / Rockwool,Bag / Roll,Match R-value to local climate zone (R-13 to R-38)
+Electrical & Lighting,Wiring & Boxes,"NM-B Romex Wire (14/2, 12/2, 10/2)",Southwire,Southwire,Roll (50-250 ft),14/2 for 15A lighting; 12/2 for 20A outlets
+Electrical & Lighting,Wiring & Boxes,New/Old Work Electrical Boxes & AFCI/GFCI Breakers,Carlon / Eaton / Square D,Carlon / Eaton / Square D,Each,Match breaker brand to main load center
+Electrical & Lighting,Devices,"Tamper-Resistant Outlets, GFCI Outlets & Rocker Switches",Eaton / Legrand / Lutron,Leviton / Lutron,Each,"GFCI required in kitchens, baths, garages, outdoors"
+Electrical & Lighting,Lighting,Recessed Canless LED Wafer Lights (4 in. or 6 in.),Utilitech / Halo / Lithonia,Commercial Electric / Halo / Lithonia,Each / Multi-pack,Select selectable CCT (2700K-5000K)
+Electrical & Lighting,Lighting,"Ceiling Fans, Chandeliers & Vanity Fixtures",Allen + Roth / Hunter / Kichler,Hampton Bay / Hunter / Home Decorators,Each,Use fan-rated ceiling boxes for fans
+Plumbing Rough-In,Supply Piping,PEX-A or PEX-B Tubing (1/2 in. & 3/4 in.) & Fittings,SharkBite / Apollo / Uponor,SharkBite / Apollo,Stick / Roll,Color-coded red (hot) and blue (cold)
+Plumbing Rough-In,Drainage,PVC Schedule 40 Pipe & DWV Fittings,Charlotte Pipe,Charlotte Pipe,Stick (10 ft) / Each,Include PVC primer and cement
+Plumbing Rough-In,Water Heating,Tankless or Tank Water Heater (40-50 Gal),A.O. Smith,Rheem,Each,Verify gas venting vs 240V electrical capacity
+"Doors, Windows & Trim",Interior Doors,Pre-Hung Interior Doors,ReliaBilt / JELD-WEN / Masonite,JELD-WEN / Masonite / Feather River,Each,Specify left-hand vs right-hand swing & jamb width
+"Doors, Windows & Trim",Exterior Doors,Fiberglass or Steel Entry Door,ReliaBilt / Therma-Tru / Pella,JELD-WEN / Feather River / MP Doors,Each,Measure rough opening carefully
+"Doors, Windows & Trim",Windows,Vinyl Double-Hung Replacement/New Construction Windows,Pella / ReliaBilt,Andersen / JELD-WEN / American Craftsman,Each,Check Low-E glass ratings
+"Doors, Windows & Trim",Millwork,"Baseboards, Door Casing & Crown Molding (MDF or Pine)",ReliaBilt / EverTrue,Alexandria Moulding / EverTrue,Linear Foot / Stick,Buy 10-15% extra for miter cuts
+"Doors, Windows & Trim",Hardware,"Door Knobs/Levers, Hinges & Deadbolts",Schlage / Kwikset / Gatehouse,Schlage / Kwikset / Defiant,Each,Key-alike exterior deadbolts
+Paint & Primers,Primer,PVA Drywall Primer & Stain-Blocking Primer,Valspar / Kilz / Zinsser,Behr / Kilz / Zinsser,Gallon / 5-Gallon,PVA primer is essential over fresh drywall mud
+Paint & Primers,Interior Paint,Interior Wall Paint (Eggshell/Satin) & Ceiling Paint (Flat),Sherwin-Williams (HGTV Home) / Valspar,Behr (Marquee/Dynasty/Premium Plus) / Glidden,Gallon / 5-Gallon,1 gallon covers ~350-400 sq ft
+Paint & Primers,Trim & Cabinet Paint,Semi-Gloss Enamel / Urethane Alkyd Trim Paint,Sherwin-Williams / Valspar,Behr / Rust-Oleum,Gallon / Quart,"Harder cure for doors, baseboards, and cabinets"
+Paint & Primers,Sundries,"Painter's Tape, Caulk, Rollers, Brushes & Drop Cloths",Purdy / 3M ScotchBlue / DAP,Wooster / 3M ScotchBlue / DAP,Each / Pack,Use paintable siliconized acrylic caulk for trim
+Exterior & Roofing,Roofing,"Architectural Shingles, Synthetic Underlayment & Flashing",Owens Corning / GAF / Tamko,GAF (Timberline HDZ) / Owens Corning,Bundle / Roll,3 bundles = 1 roofing square (100 sq ft)
+Exterior & Roofing,Siding & Trim,Fiber Cement or Vinyl Siding & PVC Exterior Trim,James Hardie / Georgia-Pacific / Royal,James Hardie / Veranda / Ply Gem,Piece / Square,Use corrosion-resistant fasteners
+Exterior & Roofing,Decking,Composite Deck Boards & Pressure-Treated Framing,Trex / TimberTech / Severe Weather,Trex / Veranda / WeatherShield,Board,16 in. on-center joist spacing (12 in. for diagonal)
