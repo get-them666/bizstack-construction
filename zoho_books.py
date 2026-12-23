@@ -246,6 +246,24 @@ def find_customer(email: str = "", phone: str = "") -> Optional[Dict]:
     return None
 
 
+def get_invoice(invoice_id: str) -> Optional[Dict]:
+    """Read one invoice from Zoho Books. GET only, so it never changes Zoho."""
+    if not zoho_client.is_configured() or not ORG_ID:
+        return None
+    headers = get_headers_with_org()
+    if not headers:
+        return None
+    resp = zoho_client.api_request(
+        "GET", f"{BOOKS_BASE}/invoices/{invoice_id}",
+        headers=headers, params={"organization_id": ORG_ID})
+    if not resp or resp.status_code != 200:
+        return None
+    try:
+        return resp.json().get("invoice")
+    except Exception:
+        return None
+
+
 def record_payment(payment_data: Dict[str, Any]) -> Optional[Dict]:
     """Record a payment against a Zoho Books invoice.
 
@@ -266,19 +284,34 @@ def record_payment(payment_data: Dict[str, Any]) -> Optional[Dict]:
         print("[zoho_books] record_payment: no invoice_id", flush=True)
         return None
 
+    # Zoho Books v3 records money with POST /customerpayments. It needs the
+    # contact, the payment mode, and the invoices the payment settles.
+    customer_id = payment_data.get("customer_id") or (get_invoice(invoice_id) or {}).get("customer_id")
+    if not customer_id:
+        print("[zoho_books] record_payment: no customer for invoice", flush=True)
+        return None
+
+    amount = payment_data.get("amount", 0)
+    payment_mode = payment_data.get("payment_mode", "check")
     zoho_payload = {
-        "invoice_id": invoice_id,
-        "amount": payment_data.get("amount", 0),
+        "customer_id": customer_id,
+        "payment_mode": payment_mode,
+        "amount": amount,
         "date": payment_data.get("date", date.today().isoformat()),
-        "payment_mode": payment_data.get("payment_mode", "check"),
         "description": payment_data.get("description", "Payment received"),
         "reference_number": payment_data.get("reference_number", ""),
+        "invoices": [{"invoice_id": invoice_id, "amount_applied": amount}],
     }
+    # Bank transfers land in the bank account when they arrive. Card money sits
+    # with Zoho Payments until its payout, so it stays in Undeposited Funds.
+    bank_account = os.getenv("ZOHO_BOOKS_BANK_ACCOUNT_ID", "").strip()
+    if bank_account and payment_mode == "banktransfer":
+        zoho_payload["account_id"] = bank_account
     zoho_payload = {k: v for k, v in zoho_payload.items() if v is not None}
 
     resp = zoho_client.api_request(
-        "POST", f"{BOOKS_BASE}/invoices/{invoice_id}/payments",
-        json=zoho_payload, headers=headers)
+        "POST", f"{BOOKS_BASE}/customerpayments",
+        json=zoho_payload, headers=headers, params={"organization_id": ORG_ID})
     if not resp:
         return None
     if resp.status_code not in (200, 201):

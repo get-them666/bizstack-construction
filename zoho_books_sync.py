@@ -129,23 +129,25 @@ def record_payment_in_zoho(db, invoice: dict, amount: float, method: str,
                            reference: str = "") -> Optional[dict]:
     """Record a payment against the Zoho Books invoice.
 
-    Returns the Zoho Books payment response or None.
+    Returns the Zoho Books payment response. Raises RuntimeError when Zoho Books
+    does not take the payment, so the caller does not mark it as pushed.
     """
     zoho_invoice_id = invoice.get("zoho_invoice_id")
     if not zoho_invoice_id:
         print("[zoho_books_sync] invoice has no zoho_invoice_id, cannot record payment", flush=True)
-        return None
+        raise RuntimeError("the invoice has no Zoho Books id")
 
-    # Map site payment method to Zoho Books payment mode
+    # Zoho Books accepts only its documented modes: check, cash, creditcard,
+    # banktransfer, bankremittance, autotransaction and others.
     mode_map = {
-        "card": "card",
-        "stripe": "card",
-        "ach": "bank_transfer",
-        "zelle": "check",
-        "venmo": "check",
+        "card": "creditcard",
+        "stripe": "creditcard",
+        "ach": "banktransfer",
+        "zelle": "banktransfer",
+        "venmo": "others",
         "cash": "cash",
         "check": "check",
-        "other": "check",
+        "other": "others",
     }
     payment_mode = mode_map.get((method or "check").lower(), "check")
 
@@ -157,6 +159,8 @@ def record_payment_in_zoho(db, invoice: dict, amount: float, method: str,
         "description": f"Payment via {method} — {reference}".strip() or "Payment received",
         "reference_number": reference or invoice.get("invoice_number") or "",
     })
+    if not result:
+        raise RuntimeError("Zoho Books did not record the payment")
     return result
 
 
