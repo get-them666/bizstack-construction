@@ -4917,3 +4917,16 @@ Committed and pushed to origin/main: `a989d31` "Fix shared-DB fixture collision 
 - Bank details, checked read-only: Settings → Banking has the routing number and an account last four that matches the account. Zoho Books has no Bluevine account yet. Its only PNC "Business Checking" account must not be used. `ZOHO_BOOKS_BANK_ACCOUNT_ID` stays unset, so bank transfers go to Undeposited Funds. No bank name is saved yet, so client pages show no bank row. The hardcoded PNC text is gone.
 - Before go-live, owner: set `ZOHO_BOOKS_BANK_ACCOUNT_ID` in `/opt/bizstack/construction.env` (the Zoho Books ID of the Bluevine account). Confirm Zoho Payments pays out to Bluevine. Check the widget key in Zoho Payments Developer Space (still unverified per the earlier card-payments note). Confirm `ZOHO_PAYMENTS_WEBHOOK_KEY` is set and the webhook URL is registered.
 - Open: card and bank payments made before this fix may be missing from Zoho Books, and earlier `zoho_pushed_at` values can't be trusted. They need reconciling against `portal_payments` and the bid invoices.
+
+## 2026-12-23 — Renovation starter price list imported to materials catalog
+
+**Data:** owner file `renovation_materials_starter.csv` (111 lines). Converted to `docs/materials/renovation-starter-to-import.csv` (94 rows, prices from file, source domain in notes). Held back in `docs/materials/renovation-starter-held.csv` (16 rows): unclear units ("per bag or roll", "per pack or bag", "check listing"), a "starting price" label, and deal-page prices (dealnews).
+
+**Production:** `import_job_materials.py` run once. `materials_catalog` 139 → 233 rows (46 Lowe's, 48 Home Depot), all enabled. No exact name collisions with existing rows.
+
+**Post-import:** `construction` container restarted so the phone catalog cache reloads (`catalog()` reads the startup copy). `/health` 200. `search_materials` returns the new items.
+
+**Open:**
+- The 16 held rows need units or a decision before import.
+- The earlier generated HD-xxxx rows (122) have round, unsourced prices. Some overlap in kind with the new list (e.g., vanities, shaker cabinets), so the phone may quote either. Needs an owner decision on which to keep.
+- Importer does not dedupe. Do not rerun with the same file.
